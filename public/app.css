@@ -260,3 +260,8 @@ table.ls tr.sel td { background: color-mix(in srgb, var(--accent) 14%, transpare
 [data-theme="hacker"] .g3stage:fullscreen, [data-theme="hacker"] .g3stage.g3max { background: radial-gradient(ellipse at center, #071a0a 0%, #020402 70%); }
 .g3stage:fullscreen .g3hint, .g3stage.g3max .g3hint { opacity: 0; transition: opacity 1.5s 4s; }
 .g3stage:fullscreen:hover .g3hint, .g3stage.g3max:hover .g3hint { opacity: .8; transition-delay: 0s; }
+
+.g3sw { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.g3ctl .g3sw button { border: 0; border-radius: 0; padding: 2px 9px; font-weight: 700; }
+.g3ctl .g3sw button.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+[data-theme="pro"] .g3ctl .g3sw button.on { color: #fff; }

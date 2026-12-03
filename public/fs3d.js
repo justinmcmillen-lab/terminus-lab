@@ -24,7 +24,7 @@
       twinkle: 900, breathe: 1300, fireLabels: true, procLabelCpu: 5, hoverFire: true, newPath: true, dash: 60 },
   };
   let M = MOODS.calm;
-  const view = { yaw: 0.6, pitch: -0.35, zoom: 1, spin: !reduceMotion, procs: true, signals: !reduceMotion, family: true, kern: false, labels: false, depth: 3 };
+  const view = { mode: '3d', panX: 0, panY: 0, yaw: 0.6, pitch: -0.35, zoom: 1, spin: !reduceMotion, procs: true, signals: !reduceMotion, family: true, kern: false, labels: false, depth: 3 };
   let nodes = [], byPath = new Map(), procs = [], procMap = new Map(), bursts = [], feed = [], focusPid = null, hover = null;
   let colors = {}, W = 0, H = 0, DPR = 1, projected = [];
   let edges = [], links = [], pulses = [], dust = [];
@@ -85,9 +85,57 @@
 
   // ---------------------------------------------------------------- layout
   const RADIUS = [0, 130, 235, 315, 375, 420];
+  const R2 = [0, 165, 305, 410, 490, 550];          // 2D: one ring per folder level
+  function layout2d(list, kids) {
+    const weight = (n) => { const ch = kids.get(n.id) || []; n.w = (n.depth === 1 ? 4 : 1) + Math.pow(ch.reduce((a, c) => a + weight(c), 0), 0.7); return n.w; };
+    weight(list[0]);
+    const place = (n, a0, a1) => {
+      const ch = kids.get(n.id) || []; n.kids = ch;
+      const tot = ch.reduce((a, c) => a + c.w, 0) || 1;
+      let a = a0;
+      for (const c of ch) {
+        const span = (a1 - a0) * c.w / tot;
+        c.ang = a + span / 2;
+        c.dir = [Math.cos(c.ang), Math.sin(c.ang), 0];
+        c.pos = [c.dir[0] * R2[c.depth], c.dir[1] * R2[c.depth], 0];
+        place(c, a, a + span); a += span;
+      }
+    };
+    list[0].dir = [0, 0, 0]; list[0].pos = [0, 0, 0];
+    place(list[0], -Math.PI / 2, Math.PI * 1.5);
+  }
   function layout(list) {
     const kids = new Map();
     list.forEach((n) => { if (n.parent >= 0) { if (!kids.has(n.parent)) kids.set(n.parent, []); kids.get(n.parent).push(n); } });
+    if (view.mode === '2d') layout2d(list, kids); else layout3d(list, kids);
+    links = [];
+    // curved "axons"
+    edges = [];
+    for (const n of list) {
+      if (n.parent < 0) continue;
+      const p = list[n.parent], r = rnd(n.id * 9973 + 7);
+      const L = len(add(n.pos, scl(p.pos, -1)));
+      let c;
+      if (view.mode === '2d') {                       // radial tree curve: leave the parent, bend toward the child's angle
+        const rm = (R2[p.depth] + R2[n.depth]) / 2;
+        c = [Math.cos(n.ang) * rm, Math.sin(n.ang) * rm, 0];
+      } else {                                         // 3D: pushed outward and nudged sideways
+        const mid = scl(add(p.pos, n.pos), 0.5);
+        const jit = [(r() - 0.5) * L * 0.35, (r() - 0.5) * L * 0.35, (r() - 0.5) * L * 0.35];
+        c = add(add(scl(mid, p.depth === 0 ? 1.0 : 1.1), jit), p.depth === 0 ? scl(norm(cross(n.dir, [0.3, 1, 0.2])), L * 0.25) : [0, 0, 0]);
+      }
+      const e = { a: p, b: n, c, act: 0, col: colors.signal, len: L * 1.1 };
+      n.edge = e; edges.push(e);
+    }
+    // background star dust
+    const rr = rnd(42);
+    dust = Array.from({ length: 220 }, () => {
+      if (view.mode === '2d') { const t = rr() * Math.PI * 2, d = 520 + rr() * 700; return { pos: [Math.cos(t) * d, Math.sin(t) * d, 0], tw: rr() * 6.28, s: 0.5 + rr() * 1.3 }; }
+      const y = rr() * 2 - 1, t = rr() * Math.PI * 2, q = Math.sqrt(1 - y * y), d = 560 + rr() * 380;
+      return { pos: [Math.cos(t) * q * d, y * d, Math.sin(t) * q * d], tw: rr() * 6.28, s: 0.5 + rr() * 1.3 };
+    });
+  }
+  function layout3d(list, kids) {
     list[0].dir = [0, 0, 0]; list[0].pos = [0, 0, 0];
     const top = kids.get(0) || [];
     top.forEach((n, i) => {
@@ -111,23 +159,6 @@
       });
     }
     list[0].kids = top;
-    // curved "axons": control point pushed outward and nudged sideways
-    edges = [];
-    for (const n of list) {
-      if (n.parent < 0) continue;
-      const p = list[n.parent], r = rnd(n.id * 9973 + 7);
-      const mid = scl(add(p.pos, n.pos), 0.5), L = len(add(n.pos, scl(p.pos, -1)));
-      const jit = [(r() - 0.5) * L * 0.35, (r() - 0.5) * L * 0.35, (r() - 0.5) * L * 0.35];
-      const c = add(add(scl(mid, p.depth === 0 ? 1.0 : 1.1), jit), p.depth === 0 ? scl(norm(cross(n.dir, [0.3, 1, 0.2])), L * 0.25) : [0, 0, 0]);
-      const e = { a: p, b: n, c, act: 0, col: colors.signal, len: L * 1.1 };
-      n.edge = e; edges.push(e);
-    }
-    // background star dust
-    const r = rnd(42);
-    dust = Array.from({ length: 220 }, () => {
-      const y = r() * 2 - 1, t = r() * Math.PI * 2, rr = Math.sqrt(1 - y * y), d = 560 + r() * 380;
-      return { pos: [Math.cos(t) * rr * d, y * d, Math.sin(t) * rr * d], tw: r() * 6.28, s: 0.5 + r() * 1.3 };
-    });
   }
   function catFor(p, parentCat) {
     const k = typeof nearestFhs === 'function' ? nearestFhs(p) : null;
@@ -307,6 +338,11 @@
   new ResizeObserver(resize).observe(stage);
   let cam;
   function project(p) {
+    if (view.mode === '2d') {
+      const { cy, sy, scale } = cam;
+      const x = p[0] * cy - p[1] * sy, y = p[0] * sy + p[1] * cy;
+      return [W / 2 + view.panX + x * scale, H / 2 + view.panY + y * scale, -200, scale];
+    }
     const { cy, sy, cp, sp, scale } = cam;
     const x1 = p[0] * cy - p[2] * sy, z1 = p[0] * sy + p[2] * cy;
     const y2 = p[1] * cp - z1 * sp, z2 = p[1] * sp + z1 * cp;
@@ -326,8 +362,9 @@
     const visible = !document.hidden && document.getElementById('tab-dash').classList.contains('active');
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
     if (!visible || !nodes.length || !W) return;
-    if (view.spin && !drag.on) view.yaw += dt * M.spin;
-    cam = { cy: Math.cos(view.yaw), sy: Math.sin(view.yaw), cp: Math.cos(view.pitch), sp: Math.sin(view.pitch), scale: Math.min(W * 0.75, H) / 640 * view.zoom };
+    if (view.spin && !drag.on) view.yaw += dt * M.spin * (view.mode === '2d' ? 0.35 : 1);
+    cam = { cy: Math.cos(view.yaw), sy: Math.sin(view.yaw), cp: Math.cos(view.pitch), sp: Math.sin(view.pitch),
+      scale: view.mode === '2d' ? Math.min(W, H) / 900 * view.zoom : Math.min(W * 0.75, H) / 640 * view.zoom };
     spawn(dt); advance(dt);
 
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -344,6 +381,18 @@
       ctx.fillRect(x, y, d.s * k * 1.4, d.s * k * 1.4);
     }
 
+    if (view.mode === '2d') {                           // faint rings: one per folder level
+      const c = project([0, 0, 0]), maxD = nodes.reduce((m, n) => Math.max(m, n.depth), 0);
+      ctx.setLineDash([2, 6]); ctx.lineWidth = 1;
+      ctx.font = `10px ${getComputedStyle(document.body).fontFamily}`; ctx.textBaseline = 'middle';
+      for (let d = 1; d <= maxD; d++) {
+        const r = R2[d] * c[3];
+        ctx.strokeStyle = rgba(colors.pro ? [120, 140, 170] : signalRGB, colors.pro ? 0.25 : 0.12);
+        ctx.beginPath(); ctx.arc(c[0], c[1], r, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = rgba(colors.muted, 0.7); ctx.fillText(`level ${d}`, c[0] + 4, c[1] - r - 7);
+      }
+      ctx.setLineDash([]);
+    }
     if (glow) ctx.globalCompositeOperation = 'lighter';
     for (const n of nodes) n.p = project(n.pos);
 
@@ -436,7 +485,8 @@
         const orbit = 10 + (p.kernel ? 8 : 0) + hash(p.pid * 3) * 14 + Math.min(10, Math.log2(1 + p.rss / 1048576));
         const speed = (0.4 + Math.min(3, p.cpu / 10) + hash(p.pid) * 0.3) * M.orbit;
         const a = now / 1000 * speed + p.phase;
-        const ox = Math.cos(a) * orbit, oy = Math.sin(a) * orbit * Math.cos(p.tilt), oz = Math.sin(a) * orbit * Math.sin(p.tilt);
+        const flat = view.mode === '2d';
+        const ox = Math.cos(a) * orbit, oy = Math.sin(a) * orbit * (flat ? 1 : Math.cos(p.tilt)), oz = flat ? 0 : Math.sin(a) * orbit * Math.sin(p.tilt);
         const [x, y, z, k] = project([n.pos[0] + ox, n.pos[1] + oy, n.pos[2] + oz]);
         const col = procColor(p);
         const throb = Math.sin(now / (M.trail ? 200 : 1400 - Math.min(700, p.cpu * 20)) + p.phase);
@@ -476,7 +526,13 @@
       const [x, y, z] = n.p;
       const a = Math.max(0.3, nearF(z)) * (flash ? Math.min(1, (n.act - 0.6) * 2.5) : 1);
       ctx.fillStyle = rgba(colors.pro ? colors.head : n.color, a);
-      ctx.fillText(n.depth === 0 ? '/' : n.depth === 1 ? n.path : n.name, x + n.size * n.p[3] + 5, y);
+      const text = n.depth === 0 ? '/' : n.depth === 1 ? n.path : n.name;
+      if (view.mode === '2d' && n.depth > 0) {             // 2D: labels point outward from the centre
+        const a = (n.ang || 0) + view.yaw, ca = Math.cos(a), sa = Math.sin(a), off = n.size * n.p[3] + 5;
+        ctx.textAlign = ca >= 0 ? 'left' : 'right';
+        ctx.fillText(text, x + ca * off, y + sa * off);
+        ctx.textAlign = 'left';
+      } else ctx.fillText(text, x + n.size * n.p[3] + 5, y);
     }
     for (const h of projected) {
       if (!h.proc) continue;
@@ -497,7 +553,8 @@
     if (drag.on) {
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       drag.moved += Math.abs(dx) + Math.abs(dy);
-      view.yaw += dx * 0.006; view.pitch = Math.max(-1.45, Math.min(1.45, view.pitch + dy * 0.006));
+      if (view.mode === '2d') { view.panX += dx; view.panY += dy; }
+      else { view.yaw += dx * 0.006; view.pitch = Math.max(-1.45, Math.min(1.45, view.pitch + dy * 0.006)); }
       drag.x = e.clientX; drag.y = e.clientY;
     }
     let best = null, bd = 1e9;
@@ -529,7 +586,15 @@
     }
   });
   stage.addEventListener('pointerleave', () => { hover = null; tip.style.display = 'none'; });
-  stage.addEventListener('wheel', (e) => { e.preventDefault(); view.zoom = Math.max(0.4, Math.min(5, view.zoom * Math.exp(-e.deltaY * 0.0012))); }, { passive: false });
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const z0 = view.zoom, z1 = Math.max(0.4, Math.min(8, z0 * Math.exp(-e.deltaY * 0.0012)));
+    if (view.mode === '2d') {                            // keep the point under the mouse still
+      const rect = stage.getBoundingClientRect(), mx = e.clientX - rect.left - W / 2, my = e.clientY - rect.top - H / 2;
+      view.panX = mx - (mx - view.panX) * (z1 / z0); view.panY = my - (my - view.panY) * (z1 / z0);
+    }
+    view.zoom = z1;
+  }, { passive: false });
 
   function toggle(id, key, after) {
     const b = document.getElementById(id);
@@ -540,7 +605,19 @@
   toggle('g3spin', 'spin'); toggle('g3procs', 'procs'); toggle('g3kern', 'kern'); toggle('g3labels', 'labels');
   toggle('g3signals', 'signals', () => { if (!view.signals) pulses = []; });
   toggle('g3family', 'family');
-  document.getElementById('g3reset').addEventListener('click', () => { view.yaw = 0.6; view.pitch = -0.35; view.zoom = 1; focusPid = null; renderTop(); });
+  document.getElementById('g3reset').addEventListener('click', resetView);
+  function resetView() { view.yaw = view.mode === '2d' ? 0 : 0.6; view.pitch = -0.35; view.zoom = 1; view.panX = 0; view.panY = 0; focusPid = null; renderTop(); }
+  // 3D / 2D switch
+  function setMode(m) {
+    view.mode = m === '2d' ? '2d' : '3d'; store.set('g3mode', view.mode);
+    document.querySelectorAll('#g3modeSw button').forEach((b) => b.classList.toggle('on', b.dataset.m === view.mode));
+    document.getElementById('g3name').textContent = view.mode === '2d' ? 'Terminus in 2D' : 'Terminus in 3D';
+    document.querySelector('.g3hint').textContent = (view.mode === '2d' ? 'drag to move · scroll to zoom' : 'drag to rotate · scroll to zoom') + ' · click a folder to open it · F for full screen';
+    resetView();
+    if (nodes.length) { layout(nodes); pulses = []; attachProcs(); }
+  }
+  document.querySelectorAll('#g3modeSw button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.m)));
+  view.mode = store.get('g3mode', '3d'); setMode(view.mode);
   const moodSel = document.getElementById('g3mood');
   if (moodSel) {
     moodSel.value = store.get('g3mood', 'calm'); M = MOODS[moodSel.value] || MOODS.calm;

@@ -123,7 +123,7 @@ async function loadTree() {
   G.byPath = new Map(G.tree.map((n) => [n.path, n]));
   readColors(); layout();
 }
-const proj = (x, y) => [W / 2 + (x - cam.x) * cam.z * SC, H * 0.36 + (y - cam.y) * cam.z * SC];   // focus sits above the terminal
+const proj = (x, y) => [W / 2 + (x - cam.x) * cam.z * SC, H * 0.5 + (y - cam.y) * cam.z * SC];   // focus sits above the terminal
 function focusOn(path, zoom) {
   const n = nodeFor(path);
   const z = zoom || [0.42, 0.95, 1.6, 2.4][Math.min(3, n.depth)];
@@ -151,7 +151,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (!G.ready || !W) return;
-  SC = Math.min(W, H) / 700;
+  SC = Math.min(W * 0.6, H) / 362;   // at the widest zoom the whole map fits the frame
   const e = 1 - Math.exp(-dt * 3);
   cam.x += (cam.tx - cam.x) * e; cam.y += (cam.ty - cam.y) * e; cam.z += (cam.tz - cam.z) * e;
   fx.procBoost = Math.max(0, fx.procBoost - dt); fx.packetBoost = Math.max(0, fx.packetBoost - dt);
@@ -349,7 +349,7 @@ tin.addEventListener('keydown', async (e) => {
   else if (e.key.length === 1) SFX.key();
 });
 $('#term').addEventListener('click', (e) => { if (!window.getSelection().toString()) tin.focus(); });
-$('#termSize').addEventListener('click', () => { const t = $('#term'); t.style.height = t.style.height === '70%' ? '' : '70%'; });
+$('#termSize').addEventListener('click', () => { const t = $('#term'); t.style.height = t.style.height ? '' : '52vh'; });
 
 // Tab completion: commands for the first word, folder/file names after that
 async function complete() {

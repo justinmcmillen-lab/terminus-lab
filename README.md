@@ -1,0 +1,67 @@
+# Terminus Lab
+
+A read-only dashboard, file-system explorer, network map and Linux learning tool for **Terminus**.
+It runs on Terminus itself at **http://terminus:8090** and has two themes: **Hacker** and **Professional**.
+
+## What's inside
+
+| Tab | What you get |
+|---|---|
+| **Dashboard** | **Terminus in 3D**: a rotating constellation of Terminus's real folder tree, coloured by purpose, with every running process as a light orbiting the folder its program runs from (brighter and faster means more CPU, and a ring flashes when a new process starts). Drag to rotate, scroll to zoom, click a folder to open it. Below that: live CPU (per core), memory, swap, load, network speed, disks, temperatures and fans, your apps' up/down lights, Docker containers, top processes, services, logged-in users and recent warnings from the system log. Every card says where the number comes from and which command shows the same thing. |
+| **File system** | A clickable tree of the whole Linux file system, colour-coded by purpose (programs, config, changing data, virtual, your apps…). Every important folder is explained. Click a file to look inside it. Click a permission string to open an interactive `chmod` decoder. A guided tour shows you the folders worth knowing. |
+| **Network** | A live diagram: Internet → router → Terminus's interfaces → listening ports → your apps, plus your Tailscale peers. Tables explain each interface (eth, wlan, docker0, veth, tailscale0) and each open port. A subnet calculator shows the network bits and host bits of an IP address. |
+| **Learn** | About 110 commands in a searchable cheat sheet, marked safe, careful or dangerous (click an example to copy it, tick the ones you've learned). There are also 20 best practices, 9 short lessons and a quiz. |
+
+## Install (on Terminus)
+
+```bash
+git clone https://github.com/justinmcmillen-lab/terminus-lab.git ~/terminus-lab
+cd ~/terminus-lab
+sudo ./install.sh
+```
+
+Then open **http://terminus:8090** (or Terminus's IP) from any device on your LAN or tailnet.
+
+## Update
+
+```bash
+cd ~/terminus-lab && ./update.sh
+```
+
+That pulls the latest code from GitHub and reinstalls it. Your `apps.json` is kept.
+
+The only requirement is Node.js 18+, which Terminus already has for Dusty Gulch. There's nothing to `npm install`.
+
+Options: `sudo PORT=8095 ./install.sh` for a different port, `sudo NO_DOCKER=1 ./install.sh` to keep it out of the docker group.
+
+## Safety
+
+- **Read-only.** The server only answers GET requests. It never runs a command with anything you typed in, and systemd mounts the whole disk read-only for it (`ProtectSystem=strict`).
+- **Its own user.** It runs as `termlab`, a system user with no login and no password. It sees only what that user is allowed to see, so "Permission denied" in the explorer is Linux permissions at work.
+- **Secrets stay hidden.** The file viewer refuses SSH keys, `/etc/shadow`, `.env` files, anything named like a password/secret/token, and Ragnar's data folders.
+- **Docker caveat.** Membership in the `docker` group is effectively root. The dashboard only runs `docker ps`, but if you'd rather not grant it, install with `NO_DOCKER=1`.
+- Anyone who can reach port 8090 can see your file *names* and system info. Keep it on the LAN and Tailscale. Don't forward it on your router.
+
+## Everyday commands
+
+```bash
+systemctl status terminus-lab        # is it running?
+sudo systemctl restart terminus-lab  # restart after editing apps.json
+journalctl -u terminus-lab -f        # watch its log
+sudo nano /opt/terminus-lab/apps.json  # add or rename apps and ports
+sudo ./uninstall.sh                  # remove it completely
+```
+
+## Files
+
+```
+server.js            Node server (built-in modules only)
+apps.json            your apps and their ports (the green/red lights)
+public/index.html    the page
+public/app.css       both themes
+public/app.js        dashboard, explorer, network map, learn tab
+public/fs3d.js       the 3D folder + process map
+public/knowledge.js  folder explanations, ports, commands, lessons, quiz
+install.sh           installer      uninstall.sh  remover      update.sh  pull + reinstall
+terminus-lab.service systemd unit template
+```

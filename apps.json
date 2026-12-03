@@ -1,0 +1,8 @@
+[
+  { "name": "Dusty Gulch", "port": 8080, "kind": "Node app", "where": "/opt/dusty-gulch" },
+  { "name": "Pond Drop", "port": 8081, "kind": "nginx in Docker (games)", "where": "docker: games" },
+  { "name": "Ragnar", "port": 8000, "kind": "Python web UI", "where": "/home/ragnar/Ragnar" },
+  { "name": "Uptime Kuma", "port": 3001, "kind": "Docker container", "where": "docker" },
+  { "name": "CasaOS", "port": 80, "kind": "Home server UI", "where": "systemd: casaos" },
+  { "name": "Terminus Lab", "port": 8090, "kind": "This dashboard", "where": "/opt/terminus-lab" }
+]

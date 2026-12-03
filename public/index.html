@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="hacker">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terminus Lab</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23050805'/%3E%3Ctext x='5' y='22' font-family='monospace' font-size='16' fill='%2339ff14'%3E%3E_%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="scan" aria-hidden="true"></div>
+<header class="top">
+  <div class="brand"><span class="logo">&gt;_</span><span class="name">TERMINUS<span class="slash">//</span>LAB</span></div>
+  <div class="hostline" id="hostline">connecting…</div>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="dash">Dashboard</button>
+    <button class="tab" data-tab="files">File system</button>
+    <button class="tab" data-tab="net">Network</button>
+    <button class="tab" data-tab="learn">Learn</button>
+  </nav>
+  <div class="theme-switch" role="group" aria-label="Theme">
+    <button data-theme-set="hacker" title="Hacker theme">Hacker</button>
+    <button data-theme-set="pro" title="Professional theme">Professional</button>
+  </div>
+</header>
+
+<main>
+  <!-- ======================= DASHBOARD ======================= -->
+  <section id="tab-dash" class="panel active">
+    <div class="card fs3d-card">
+      <h3>Terminus in 3D <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400" id="g3stat"></span>
+        <span class="g3ctl">
+          <button id="g3spin" class="on" title="Pause or resume rotation">⟳ spin</button>
+          <button id="g3procs" class="on" title="Show running processes">◉ processes</button>
+          <button id="g3kern" title="Also show kernel threads (the [bracketed] ones in ps)">kernel threads</button>
+          <button id="g3labels" title="More folder labels">labels</button>
+          <select id="g3depth" title="How many folder levels deep"><option value="2">2 levels</option><option value="3" selected>3 levels</option><option value="4">4 levels</option></select>
+          <button id="g3reset" title="Reset view">reset</button>
+        </span>
+      </h3>
+      <div class="g3wrap">
+        <div class="g3stage"><canvas id="g3"></canvas><div id="g3tip" class="g3tip"></div><div class="g3hint">drag to rotate · scroll to zoom · click a folder to open it</div></div>
+        <aside class="g3side">
+          <div class="g3title">Busiest right now</div>
+          <div id="g3top"></div>
+          <div class="g3title" style="margin-top:12px">Activity</div>
+          <div id="g3feed" class="g3feed"></div>
+          <div id="g3legend" class="g3legend"></div>
+        </aside>
+      </div>
+      <p class="src">Every dot is a real folder on Terminus, coloured by what it's for. Every small orbiting light is a running process, placed beside the folder its program runs from. Bigger and brighter means more CPU. A ring flashes when a new process starts. Sources: <code>/</code> walked with <code>readdir</code>, processes from <code>ps -eo pid,user,pcpu,args</code>.</p>
+    </div>
+    <div class="tiles" id="tiles" style="margin-top:14px"></div>
+    <div class="grid">
+      <div class="card span2"><h3>CPU cores</h3><div id="cores"></div><p class="src">source <code>/proc/stat</code> · try <code>htop</code> or <code>mpstat -P ALL 1</code></p></div>
+      <div class="card span2"><h3>Memory</h3><div id="membar"></div><p class="src">source <code>/proc/meminfo</code> · try <code>free -h</code></p></div>
+      <div class="card span2"><h3>Your apps</h3><div id="apps"></div><p class="src">a green light means something is listening on that port · edit <code>/opt/terminus-lab/apps.json</code> to add apps</p></div>
+      <div class="card span2"><h3>Disks</h3><div id="disks"></div><p class="src">try <code>df -h</code> and <code>lsblk</code></p></div>
+      <div class="card span2"><h3>Top processes <span class="seg" id="procSeg"><button class="on" data-k="topCpu">CPU</button><button data-k="topMem">RAM</button></span></h3><div id="procs"></div><p class="src">try <code>ps aux --sort=-%cpu | head</code></p></div>
+      <div class="card span2"><h3>Docker containers</h3><div id="docker"></div><p class="src">try <code>docker ps -a</code></p></div>
+      <div class="card"><h3>Sensors</h3><div id="sensors"></div><p class="src">source <code>/sys/class/hwmon</code> · try <code>sensors</code></p></div>
+      <div class="card"><h3>Services</h3><div id="services"></div><p class="src">try <code>systemctl --failed</code></p></div>
+      <div class="card"><h3>Who's here</h3><div id="who"></div><p class="src">try <code>w</code> and <code>id</code></p></div>
+      <div class="card"><h3>System</h3><div id="sysinfo"></div><p class="src">try <code>uname -a</code> and <code>cat /etc/os-release</code></p></div>
+      <div class="card span4"><h3>Recent warnings &amp; errors</h3><pre class="log" id="logs">loading…</pre><p class="src">try <code>journalctl -p warning -n 40</code> · add <code>-f</code> to watch live</p></div>
+    </div>
+  </section>
+
+  <!-- ======================= FILE SYSTEM ======================= -->
+  <section id="tab-files" class="panel">
+    <div class="fs-layout">
+      <aside class="card fs-side">
+        <h3>Tree</h3>
+        <div id="tree" class="tree"></div>
+        <h3 class="mt">Map of /</h3>
+        <div id="legend" class="legend"></div>
+        <h3 class="mt">Guided tour</h3>
+        <div id="tour" class="tour"></div>
+      </aside>
+      <div class="fs-main">
+        <div class="card pathbar">
+          <div id="crumbs" class="crumbs"></div>
+          <form id="goform" class="goform"><input id="gopath" spellcheck="false" autocomplete="off" aria-label="Go to path"><button>Go</button></form>
+        </div>
+        <div class="card about" id="about"></div>
+        <div class="card">
+          <div class="listhead"><span id="listcount"></span><label class="chk"><input type="checkbox" id="showHidden" checked> show hidden (dotfiles)</label></div>
+          <div class="tablewrap"><table class="ls" id="lstable"></table></div>
+        </div>
+      </div>
+      <aside class="fs-right">
+        <div class="card" id="permcard"></div>
+        <div class="card peek" id="peek"><h3>File viewer</h3><p class="muted">Click a file to look inside it (read-only).</p></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ======================= NETWORK ======================= -->
+  <section id="tab-net" class="panel">
+    <div class="card"><h3>How traffic reaches Terminus</h3><div id="netmap" class="netmap"></div><p class="src">try <code>ip -br a</code>, <code>ip route</code> and <code>tailscale status</code></p></div>
+    <div class="grid">
+      <div class="card span2"><h3>Interfaces</h3><div id="ifaces"></div></div>
+      <div class="card span2"><h3>Listening ports</h3><div id="ports"></div><p class="src">try <code>sudo ss -tulpn</code> (sudo shows every process name)</p></div>
+      <div class="card span2"><h3>Subnet calculator</h3><div id="subnet"></div></div>
+      <div class="card span2"><h3>Tailscale</h3><div id="tsinfo"></div></div>
+    </div>
+  </section>
+
+  <!-- ======================= LEARN ======================= -->
+  <section id="tab-learn" class="panel">
+    <div class="subtabs">
+      <button class="sub on" data-sub="cheat">Command cheat sheet</button>
+      <button class="sub" data-sub="practice">Best practices</button>
+      <button class="sub" data-sub="lessons">Lessons</button>
+      <button class="sub" data-sub="quiz">Quiz</button>
+    </div>
+    <div id="sub-cheat" class="subpanel on">
+      <div class="card cheatbar">
+        <input id="cmdsearch" placeholder="search commands… (try: port, disk, log, docker)" spellcheck="false">
+        <div id="cats" class="chips"></div>
+        <div class="riskkey"><span class="risk r0">safe</span><span class="risk r1">careful</span><span class="risk r2">dangerous</span><span id="learnedCount" class="muted"></span></div>
+      </div>
+      <div id="cmds" class="cmds"></div>
+    </div>
+    <div id="sub-practice" class="subpanel"><div id="practices" class="practices"></div></div>
+    <div id="sub-lessons" class="subpanel"><div id="lessons" class="lessons"></div></div>
+    <div id="sub-quiz" class="subpanel"><div class="card quiz" id="quiz"></div></div>
+  </section>
+</main>
+<footer class="foot">Terminus Lab · read-only · it watches, it never changes anything</footer>
+<div id="toast" class="toast"></div>
+<script src="knowledge.js"></script>
+<script src="app.js"></script>
+<script src="fs3d.js"></script>
+</body>
+</html>

@@ -453,7 +453,7 @@ async function procs3d() {
     const kernel = /^\[.*\]$/.test(args);
     const first = kernel ? args.slice(1, -1) : args.split(/\s+/)[0];
     return { pid: +m[1], ppid: +m[2], user: m[3], cpu: +m[4], rss: +m[5] * 1024, name: path.basename(first), args: args.slice(0, 200), kernel, anchor: anchorFor(args) };
-  }).filter((p) => p && !(p.name === 'ps' && /pid=/.test(p.args)));
+  }).filter((p) => p && p.ppid !== process.pid);   // hide the helper commands this dashboard runs itself
   return { time: Date.now(), procs };
 }
 

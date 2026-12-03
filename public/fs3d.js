@@ -14,6 +14,16 @@
   const GOLD = Math.PI * (3 - Math.sqrt(5));
   const reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  // Two moods. Calm (default): slow, soft, glowing. Lively: the energetic version.
+  const MOODS = {
+    calm: { ambient: 0.22, ambientCpu: 0.025, procBase: 0.03, procCpu: 0.02, procCap: 0.6, speed: 0.42, edgeRise: 1.5, edgeMax: 0.75, edgeDecay: 0.55,
+      nodeGain: 0.45, nodeEase: 1.8, nodeDecay: 0.55, trail: false, spin: 0.04, orbit: 0.3, packetRate: 0.3, packetSpeed: 0.38, linkRate: 0.35,
+      twinkle: 3200, breathe: 2600, fireLabels: false, procLabelCpu: 15, hoverFire: false, newPath: false, dash: 160 },
+    lively: { ambient: 0.8, ambientCpu: 0.12, procBase: 0.08, procCpu: 0.09, procCap: 4, speed: 1, edgeRise: 6, edgeMax: 1.4, edgeDecay: 2.2,
+      nodeGain: 0.9, nodeEase: 30, nodeDecay: 3, trail: true, spin: 0.1, orbit: 1, packetRate: 1, packetSpeed: 1, linkRate: 1,
+      twinkle: 900, breathe: 1300, fireLabels: true, procLabelCpu: 5, hoverFire: true, newPath: true, dash: 60 },
+  };
+  let M = MOODS.calm;
   const view = { yaw: 0.6, pitch: -0.35, zoom: 1, spin: !reduceMotion, procs: true, signals: !reduceMotion, family: true, kern: false, labels: false, depth: 3 };
   let nodes = [], byPath = new Map(), procs = [], procMap = new Map(), bursts = [], feed = [], focusPid = null, hover = null;
   let colors = {}, W = 0, H = 0, DPR = 1, projected = [];
@@ -183,7 +193,8 @@
           procMap.set(p.pid, np);
           if (!firstLoad && !p.kernel && np.node) {
             bursts.push({ node: np.node, t: performance.now(), color: colors.ok });
-            firePath(np.node, colors.ok, 2.2, 1.8);                     // a new process lights its whole path
+            if (M.newPath) firePath(np.node, colors.ok, 2.2, 1.8);      // lively: light the whole path
+            else np.node.target = Math.min(1.2, (np.node.target || 0) + 0.7);
             log('new', `+ ${p.name} (pid ${p.pid}) → ${np.node.path}`);
           }
         }
@@ -217,11 +228,11 @@
   function firePath(node, col, size = 1.4, speed = 1) {
     if (!view.signals || pulses.length > MAX_PULSES || !node) return;
     const segs = pathDown(node);
-    if (segs.length) pulses.push({ segs, i: 0, t: 0, col, rgbc: rgb(col), size, speed: 260 * speed, trail: [] });
+    if (segs.length) pulses.push({ segs, i: 0, t: 0, col, rgbc: rgb(col), size, speed: 260 * speed * M.speed, trail: [] });
   }
   function fireLink(l, col) {
     if (!view.signals || pulses.length > MAX_PULSES) return;
-    pulses.push({ segs: [{ A: l.a.pos, C: l.c, B: l.b.pos, w: l, to: l.b, len: l.len }], i: 0, t: 0, col, rgbc: rgb(col), size: 1.3, speed: 300, trail: [] });
+    pulses.push({ segs: [{ A: l.a.pos, C: l.c, B: l.b.pos, w: l, to: l.b, len: l.len }], i: 0, t: 0, col, rgbc: rgb(col), size: 1.3, speed: 300 * M.speed, trail: [] });
   }
   function firePacket(inbound) {
     if (!view.signals || pulses.length > MAX_PULSES) return;
@@ -229,7 +240,7 @@
     if (!d) return;
     const far = scl(norm(d.pos), 640), c = add(scl(far, 0.45), [(Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120]);
     const s = inbound ? { A: far, C: c, B: [0, 0, 0], w: null, to: nodes[0], len: 700 } : { A: [0, 0, 0], C: c, B: far, w: null, to: null, len: 700 };
-    pulses.push({ segs: [s], i: 0, t: 0, col: colors.pink, rgbc: rgb(colors.pink), size: 1.2, speed: 520, trail: [], packet: true });
+    pulses.push({ segs: [s], i: 0, t: 0, col: colors.pink, rgbc: rgb(colors.pink), size: 1.2, speed: 520 * M.packetSpeed, trail: [], packet: true });
   }
   function randomLeaf() {
     let n = nodes[0];
@@ -242,27 +253,27 @@
     const sys = window.lastSys;
     const cpuTotal = sys ? sys.cpu.usage.total : 5;
     // ambient "thoughts": random paths, faster when the machine is busier
-    if (Math.random() < (0.8 + cpuTotal * 0.12) * dt) {
+    if (Math.random() < (M.ambient + cpuTotal * M.ambientCpu) * dt) {
       const leaf = randomLeaf();
       if (Math.random() < 0.5) firePath(leaf, colors.signal, 1, 0.9);
-      else { const segs = pathUp(leaf); if (segs.length) pulses.push({ segs, i: 0, t: 0, col: colors.signal, rgbc: rgb(colors.signal), size: 1, speed: 230, trail: [] }); }
+      else { const segs = pathUp(leaf); if (segs.length) pulses.push({ segs, i: 0, t: 0, col: colors.signal, rgbc: rgb(colors.signal), size: 1, speed: 230 * M.speed, trail: [] }); }
     }
     // processes: signals proportional to CPU
     if (view.procs) for (const p of procs) {
       if (p.gone || !p.node || (p.kernel && !view.kern) || p.cpu < 0.2) continue;
-      if (Math.random() < Math.min(4, 0.08 + p.cpu * 0.09) * dt) firePath(p.node, procColor(p), 1.1 + Math.min(1.4, p.cpu / 25), 1 + Math.min(1.5, p.cpu / 30));
+      if (Math.random() < Math.min(M.procCap, M.procBase + p.cpu * M.procCpu) * dt) firePath(p.node, procColor(p), 1.1 + Math.min(1.4, p.cpu / 25), 1 + Math.min(1.5, p.cpu / 30));
     }
     // family links fire now and then, more often when the child is busy
     if (view.family && view.procs) for (const l of links) {
       const busy = l.procs.reduce((a, p) => a + p.cpu, 0);
-      if (Math.random() < (0.03 + busy * 0.02) * dt) fireLink(l, colors.pink);
+      if (Math.random() < (0.03 + busy * 0.02) * M.linkRate * dt) fireLink(l, colors.pink);
     }
     // network: packets in and out, log-scaled so idle is calm and busy is busy
     if (sys && sys.net.gateway) {
       const gi = sys.net.interfaces.find((i) => i.name === sys.net.gateway.iface);
       if (gi && gi.rates) {
-        netAcc.rx += Math.min(8, Math.log10(1 + gi.rates.rxRate / 500) * 1.6) * dt;
-        netAcc.tx += Math.min(8, Math.log10(1 + gi.rates.txRate / 500) * 1.6) * dt;
+        netAcc.rx += Math.min(8, Math.log10(1 + gi.rates.rxRate / 500) * 1.6) * M.packetRate * dt;
+        netAcc.tx += Math.min(8, Math.log10(1 + gi.rates.txRate / 500) * 1.6) * M.packetRate * dt;
         while (netAcc.rx >= 1) { firePacket(true); netAcc.rx -= 1; }
         while (netAcc.tx >= 1) { firePacket(false); netAcc.tx -= 1; }
       }
@@ -272,19 +283,19 @@
     for (const p of pulses) {
       const s = p.segs[p.i];
       p.t += (p.speed * dt) / Math.max(30, s.len);
-      if (s.w) { s.w.act = Math.min(1.4, s.w.act + dt * 6); s.w.col = p.col; }
+      if (s.w) { s.w.act = Math.min(M.edgeMax, s.w.act + dt * M.edgeRise); s.w.col = p.col; }
       if (p.t >= 1) {
-        if (s.to) { s.to.act = Math.min(1.5, (s.to.act || 0) + 0.9); s.to.fireCol = p.rgbc; }
+        if (s.to) { s.to.target = Math.min(1.2, (s.to.target || 0) + M.nodeGain); s.to.fireCol = p.rgbc; }
         p.i++; p.t = 0;
         if (p.i >= p.segs.length) p.dead = true;
       }
     }
     pulses = pulses.filter((p) => !p.dead);
-    const decay = Math.exp(-dt * 2.2);
+    const decay = Math.exp(-dt * M.edgeDecay);
     for (const e of edges) e.act *= decay;
     for (const l of links) l.act *= decay;
-    const nd = Math.exp(-dt * 3);
-    for (const n of nodes) n.act *= nd;
+    const nd = Math.exp(-dt * M.nodeDecay), ease = Math.min(1, dt * M.nodeEase);
+    for (const n of nodes) { n.target = (n.target || 0) * nd; n.act += (n.target - n.act) * ease; }
   }
 
   // ---------------------------------------------------------------- rendering
@@ -315,7 +326,7 @@
     const visible = !document.hidden && document.getElementById('tab-dash').classList.contains('active');
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
     if (!visible || !nodes.length || !W) return;
-    if (view.spin && !drag.on) view.yaw += dt * 0.1;
+    if (view.spin && !drag.on) view.yaw += dt * M.spin;
     cam = { cy: Math.cos(view.yaw), sy: Math.sin(view.yaw), cp: Math.cos(view.pitch), sp: Math.sin(view.pitch), scale: Math.min(W * 0.75, H) / 640 * view.zoom };
     spawn(dt); advance(dt);
 
@@ -328,7 +339,7 @@
     // star dust (twinkles, rotates with the scene for depth)
     for (const d of dust) {
       const [x, y, z, k] = project(d.pos);
-      const a = (0.25 + 0.25 * Math.sin(now / 900 + d.tw)) * nearF(z - 400);
+      const a = (0.25 + 0.25 * Math.sin(now / M.twinkle + d.tw)) * nearF(z - 400);
       ctx.fillStyle = rgba(colors.pro ? [120, 140, 170] : signalRGB, a);
       ctx.fillRect(x, y, d.s * k * 1.4, d.s * k * 1.4);
     }
@@ -353,7 +364,7 @@
     // family links between processes (dashed arcs out in space)
     if (view.family && view.procs) {
       ctx.setLineDash([3, 6]);
-      ctx.lineDashOffset = -now / 60;
+      ctx.lineDashOffset = -now / M.dash;
       for (const l of links) {
         const act = Math.min(1, l.act);
         const z = drawCurve(l.a.pos, l.c, l.b.pos);
@@ -372,16 +383,16 @@
     for (const n of order) {
       const [x, y, z, k] = n.p;
       const act = Math.min(1.2, n.act);
-      const breathe = 1 + 0.06 * Math.sin(now / 1300 + n.phase);
+      const wave = Math.sin(now / M.breathe + n.phase), breathe = 1 + 0.06 * wave;
       const r = Math.max(1, n.size * k * (n.depth === 0 ? 2.2 : 1) * breathe * (1 + act * 0.7));
       const near = nearF(z);
       const col = act > 0.05 && n.fireCol ? mix(n.rgb, mix(n.fireCol, white, 0.35), Math.min(1, act)) : n.rgb;
-      if (glow && (n.depth <= 1 || act > 0.15)) glowAt(act > 0.15 ? col : n.rgb, x, y, r * (3 + act * 3), (n.depth <= 1 ? 0.5 : 0) + act * 0.7);
+      if (glow && (n.depth <= 1 || act > 0.08)) glowAt(act > 0.08 ? col : n.rgb, x, y, r * (3.2 + act * 3), (n.depth <= 1 ? 0.38 + 0.2 * wave : 0) + act * 0.6);
       else if (!glow && act > 0.2) glowAt(col, x, y, r * (2.5 + act * 2), act * 0.5);
       ctx.fillStyle = rgba(col, Math.min(1, near + act * 0.5));
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
       if (n.depth === 0) { // the core: a slow halo
-        const h = 1 + 0.15 * Math.sin(now / 700);
+        const h = 1 + 0.15 * Math.sin(now / (M.breathe * 0.6));
         ctx.strokeStyle = rgba(signalRGB, 0.25 + act * 0.4); ctx.beginPath(); ctx.arc(x, y, r * 2.2 * h, 0, Math.PI * 2); ctx.stroke();
       }
       if (n.locked) { ctx.strokeStyle = rgba(colors.warn, near); ctx.beginPath(); ctx.arc(x, y, r + 2, 0, Math.PI * 2); ctx.stroke(); }
@@ -396,6 +407,14 @@
       if (p.lastSeg !== p.i) { p.trail = []; p.lastSeg = p.i; }
       p.trail.push(pos); if (p.trail.length > (p.packet ? 7 : 10)) p.trail.shift();
       const near = nearF(pos[2]);
+      if (!M.trail) {                                                  // calm: a soft drifting glow
+        const fade = Math.min(1, p.t * 4, (1 - p.t) * 4 + (p.i < p.segs.length - 1 ? 1 : 0));
+        const pr = Math.max(1.2, p.size * 1.6 * pos[3]);
+        glowAt(p.rgbc, pos[0], pos[1], pr * 7, near * (glow ? 0.55 : 0.35) * fade);
+        ctx.fillStyle = rgba(p.rgbc, near * 0.55 * fade);
+        ctx.beginPath(); ctx.arc(pos[0], pos[1], pr * 0.8, 0, Math.PI * 2); ctx.fill();
+        continue;
+      }
       for (let i = 0; i < p.trail.length - 1; i++) {
         const a = p.trail[i], b = p.trail[i + 1];
         ctx.strokeStyle = rgba(p.rgbc, (i / p.trail.length) * 0.8 * near);
@@ -415,18 +434,19 @@
         if (!p.node || (p.kernel && !view.kern && p.cpu < 0.5)) continue;
         const n = p.node;
         const orbit = 10 + (p.kernel ? 8 : 0) + hash(p.pid * 3) * 14 + Math.min(10, Math.log2(1 + p.rss / 1048576));
-        const speed = 0.4 + Math.min(3, p.cpu / 10) + hash(p.pid) * 0.3;
+        const speed = (0.4 + Math.min(3, p.cpu / 10) + hash(p.pid) * 0.3) * M.orbit;
         const a = now / 1000 * speed + p.phase;
         const ox = Math.cos(a) * orbit, oy = Math.sin(a) * orbit * Math.cos(p.tilt), oz = Math.sin(a) * orbit * Math.sin(p.tilt);
         const [x, y, z, k] = project([n.pos[0] + ox, n.pos[1] + oy, n.pos[2] + oz]);
         const col = procColor(p);
-        const pulse = 1 + 0.25 * Math.sin(now / 200 + p.phase) * Math.min(1, p.cpu / 5);
+        const throb = Math.sin(now / (M.trail ? 200 : 1400 - Math.min(700, p.cpu * 20)) + p.phase);
+        const pulse = M.trail ? 1 + 0.25 * throb * Math.min(1, p.cpu / 5) : 1;
         let r = (1.4 + Math.sqrt(p.cpu) * 0.9) * k * pulse;
         let al = 0.85;
         if (p.born) { const age = (now - p.born) / 800; if (age < 1) r *= 1 + (1 - age) * 2; }
         if (p.gone) al *= Math.max(0, 1 - (now - p.gone) / 1500);
         if (focusPid && focusPid !== p.pid) al *= 0.25;
-        if (glow || p.cpu > 2) glowAt(col, x, y, Math.max(1.2, r) * (3 + Math.min(3, p.cpu / 8)), al * 0.8);
+        if (glow || p.cpu > 2) glowAt(col, x, y, Math.max(1.2, r) * (3 + Math.min(3, p.cpu / 8)), al * (M.trail ? 0.8 : 0.35 + 0.3 * (0.5 + 0.5 * throb) * Math.min(1, 0.3 + p.cpu / 10)));
         ctx.fillStyle = rgba(col, al);
         ctx.beginPath(); ctx.arc(x, y, Math.max(1.2, r), 0, Math.PI * 2); ctx.fill();
         projected.push({ x, y, r: Math.max(r, 4), z: z - 1, proc: p, lx: x + r, ly: y, col });
@@ -434,9 +454,11 @@
     }
 
     // ripples for new processes
-    bursts = bursts.filter((b) => now - b.t < 1400);
+    const BL = M.newPath ? 1400 : 3200;
+    bursts = bursts.filter((b) => now - b.t < BL);
     for (const b of bursts) {
-      const t = (now - b.t) / 1400, [x, y, , k] = b.node.p;
+      const t = (now - b.t) / BL, [x, y, , k] = b.node.p;
+      if (!M.newPath) { glowAt(b.color, x, y, (12 + t * 45) * k, Math.sin(Math.PI * t) * 0.55); continue; }
       ctx.strokeStyle = rgba(b.color, 1 - t); ctx.lineWidth = 2;
       ctx.beginPath(); ctx.arc(x, y, (6 + t * 40) * k, 0, Math.PI * 2); ctx.stroke();
       ctx.beginPath(); ctx.arc(x, y, (6 + t * 22) * k, 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1;
@@ -449,7 +471,7 @@
     for (const n of order) {
       const hov = hover && hover.node === n;
       const always = n.depth <= 1 || hov || (view.labels && n.depth === 2 && n.p[2] < 0);
-      const flash = !always && n.act > 0.6 && n.depth === 2;           // deeper folders name themselves briefly as they fire
+      const flash = M.fireLabels && !always && n.act > 0.6 && n.depth === 2;           // deeper folders name themselves briefly as they fire
       if (!always && !flash) continue;
       const [x, y, z] = n.p;
       const a = Math.max(0.3, nearF(z)) * (flash ? Math.min(1, (n.act - 0.6) * 2.5) : 1);
@@ -462,7 +484,7 @@
       if (focusPid === p.pid || (hover && hover.proc === p)) {
         ctx.strokeStyle = h.col; ctx.beginPath(); ctx.arc(h.x, h.y, h.r + 5, 0, Math.PI * 2); ctx.stroke();
         ctx.fillStyle = colors.head; ctx.fillText(`${p.name} ${p.cpu.toFixed(1)}%`, h.lx + 8, h.ly);
-      } else if (p.cpu >= 5) { ctx.fillStyle = rgba(h.col, 0.9); ctx.fillText(p.name, h.lx + 4, h.ly); }
+      } else if (p.cpu >= M.procLabelCpu) { ctx.fillStyle = rgba(h.col, 0.8); ctx.fillText(p.name, h.lx + 4, h.ly); }
     }
   }
   requestAnimationFrame(frame);
@@ -480,7 +502,7 @@
     }
     let best = null, bd = 1e9;
     for (const h of projected) { const d = Math.hypot(h.x - mx, h.y - my); if (d < h.r + 4 && (d < bd - 2 || (Math.abs(d - bd) <= 2 && h.z < best.z))) { best = h; bd = d; } }
-    if (best && best.node && (!hover || hover.node !== best.node) && !drag.on) firePath(best.node, colors.signal, 1.6, 2.2); // hovering a folder sends a signal to it
+    if (best && best.node && (!hover || hover.node !== best.node) && !drag.on) { if (M.hoverFire) firePath(best.node, colors.signal, 1.6, 2.2); else best.node.target = Math.max(best.node.target || 0, 0.6); } // hovering a folder sends a signal to it
     hover = best;
     if (best) {
       tip.style.display = 'block';
@@ -519,6 +541,11 @@
   toggle('g3signals', 'signals', () => { if (!view.signals) pulses = []; });
   toggle('g3family', 'family');
   document.getElementById('g3reset').addEventListener('click', () => { view.yaw = 0.6; view.pitch = -0.35; view.zoom = 1; focusPid = null; renderTop(); });
+  const moodSel = document.getElementById('g3mood');
+  if (moodSel) {
+    moodSel.value = store.get('g3mood', 'calm'); M = MOODS[moodSel.value] || MOODS.calm;
+    moodSel.addEventListener('change', () => { M = MOODS[moodSel.value] || MOODS.calm; store.set('g3mood', moodSel.value); pulses = []; });
+  }
   const depthSel = document.getElementById('g3depth');
   depthSel.value = String(store.get('g3depth', 3)); view.depth = +depthSel.value;
   depthSel.addEventListener('change', () => { view.depth = +depthSel.value; store.set('g3depth', view.depth); loadTree(); });

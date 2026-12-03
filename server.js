@@ -279,7 +279,10 @@ async function appsStatus(listen) {
   let apps = [];
   try { apps = JSON.parse(await fsp.readFile(APPS_FILE, 'utf8')); } catch {}
   const ports = new Set(listen.map((l) => l.port));
-  return apps.map((a) => ({ ...a, up: ports.has(a.port) }));
+  return apps.map((a) => {
+    const port = a.name === 'Terminus Lab' ? PORT : a.port;   // always show the port we really run on
+    return { ...a, port, up: ports.has(port) };
+  });
 }
 async function identity() {
   const out = await run('id', []);

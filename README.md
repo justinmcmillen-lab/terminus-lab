@@ -32,7 +32,7 @@ That pulls the latest code from GitHub and reinstalls it. Your `apps.json` is ke
 
 The only requirement is Node.js 18+, which Terminus already has for Dusty Gulch. There's nothing to `npm install`.
 
-Options: `sudo PORT=8095 ./install.sh` for a different port, `sudo NO_DOCKER=1 ./install.sh` to keep it out of the docker group.
+Options: the installer uses port 8090, or the next free port up to 8099 if 8090 is taken, and remembers it for updates. `sudo PORT=8095 ./install.sh` forces a port, `sudo NO_DOCKER=1 ./install.sh` to keep it out of the docker group.
 
 ## Safety
 

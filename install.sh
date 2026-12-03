@@ -6,6 +6,10 @@
 #   NO_DOCKER=1      do not add the dashboard user to the docker group
 set -euo pipefail
 
+# Port: what you asked for, else what the last install used, else the first free one from 8090.
+UNIT=/etc/systemd/system/terminus-lab.service
+PORT_ASKED="${PORT:-}"
+if [ -z "$PORT_ASKED" ] && [ -f "$UNIT" ]; then PORT="$(sed -n 's/^Environment=PORT=//p' "$UNIT")"; fi
 PORT="${PORT:-8090}"
 DEST=/opt/terminus-lab
 SVC_USER=termlab
@@ -22,9 +26,15 @@ NODE_MAJOR="$("$NODE" -p 'process.versions.node.split(".")[0]')"
 [ "$NODE_MAJOR" -ge 18 ] || die "Node $NODE_MAJOR is too old; Terminus Lab needs Node 18 or newer."
 say "Using Node $("$NODE" -v) at $NODE"
 
-if ss -tlnH "sport = :$PORT" 2>/dev/null | grep -q . && ! systemctl is-active --quiet terminus-lab; then
-  die "Port $PORT is already in use. Pick another: sudo PORT=8095 ./install.sh"
+port_busy() { ss -tlnH "sport = :$1" 2>/dev/null | grep -q .; }
+systemctl is-active --quiet terminus-lab 2>/dev/null && systemctl stop terminus-lab
+if port_busy "$PORT"; then
+  [ -n "$PORT_ASKED" ] && die "Port $PORT is already in use. See what has it: sudo ss -tlnp 'sport = :$PORT'"
+  say "Port $PORT is taken by something else ($(ss -tlnpH "sport = :$PORT" 2>/dev/null | grep -o 'users:(("[^"]*' | head -1 | cut -d'"' -f2 || echo unknown)); looking for a free one"
+  for p in $(seq 8091 8099); do if ! port_busy "$p"; then PORT=$p; break; fi; done
+  port_busy "$PORT" && die "No free port between 8090 and 8099. Choose one: sudo PORT=9090 ./install.sh"
 fi
+say "Using port $PORT"
 
 # 1. A dedicated, unprivileged user (least privilege: it can only see what it is allowed to)
 if ! id "$SVC_USER" >/dev/null 2>&1; then

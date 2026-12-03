@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="hacker">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SIGNAL</title>
+<meta name="description" content="Learn real Linux by flying a signal through Terminus's live neural map.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23050805'/%3E%3Cpath d='M4 18h6l3-9 5 15 3-8h7' fill='none' stroke='%2300e5ff' stroke-width='2.5' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  body { display: grid; grid-template-rows: auto 1fr; }
+  .sbar { display: flex; align-items: center; gap: 14px; padding: 8px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; background: var(--bg); z-index: 5; }
+  .sbar .spacer { flex: 1; }
+  .sbar a { color: var(--ink2); text-decoration: none; font-size: 13px; }
+  .sbar a:hover { color: var(--accent); }
+  .slogo { font-family: var(--mono); font-weight: 800; letter-spacing: .3em; color: var(--accent2); text-shadow: var(--glow); font-size: 18px; }
+  [data-theme="hacker"] .slogo { text-shadow: 0 0 10px var(--accent2); }
+  .modes { display: flex; gap: 4px; }
+  .modes button { background: transparent; border: 1px solid var(--line); color: var(--ink2); padding: 5px 12px; border-radius: var(--radius); }
+  .modes button.on { border-color: var(--accent); color: var(--accent); text-shadow: var(--glow); }
+  [data-theme="pro"] .modes button.on { background: #eaf1ff; border-color: #c9dbff; }
+  .xp { font-family: var(--mono); font-size: 13px; color: var(--ink2); }
+  .xp b { color: var(--head); }
+  .iconbtn { background: transparent; border: 1px solid var(--line); color: var(--ink2); border-radius: var(--radius); padding: 4px 9px; }
+
+  .game { display: grid; grid-template-columns: minmax(0, 1fr) 360px; min-height: 0; }
+  .stagewrap { position: relative; min-height: 0; overflow: hidden; }
+  #map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  [data-theme="pro"] .stagewrap { background: radial-gradient(ellipse at 40% 40%, #ffffff 0%, #eef2f7 80%); }
+  [data-theme="hacker"] .stagewrap { background: radial-gradient(ellipse at 40% 35%, #06170a 0%, #020402 70%); }
+
+  /* terminal */
+  .term { position: absolute; left: 14px; right: 14px; bottom: 14px; height: 40%; min-height: 190px; display: flex; flex-direction: column;
+    background: rgba(2, 8, 3, .82); border: 1px solid var(--line); border-radius: 6px; backdrop-filter: blur(4px); box-shadow: 0 8px 30px rgba(0,0,0,.35); }
+  [data-theme="pro"] .term { background: rgba(17, 24, 39, .93); border-color: #1f2937; }
+  .term .tbar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid rgba(255,255,255,.08); font: 11px var(--mono); color: #6b8f6b; }
+  [data-theme="pro"] .term .tbar { color: #94a3b8; }
+  .term .tbar i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; background: #ff5f57; } .term .tbar i:nth-child(2) { background: #febc2e; } .term .tbar i:nth-child(3) { background: #28c840; }
+  .term .tbar span { margin-left: 8px; } .term .tbar .grow { flex: 1; }
+  .term .tbar button { background: transparent; border: 0; color: inherit; font: inherit; cursor: pointer; }
+  .tout { flex: 1; overflow-y: auto; padding: 8px 12px 0; font: 13px/1.45 var(--mono); color: #c8f7c5; white-space: pre-wrap; word-break: break-word; }
+  [data-theme="pro"] .tout { color: #e5e7eb; }
+  .tin { display: flex; align-items: center; padding: 4px 12px 9px; font: 13px var(--mono); }
+  .tin input { flex: 1; background: transparent; border: 0; outline: none; color: #eaffea; font: 13px var(--mono); padding: 2px 0; box-shadow: none; }
+  [data-theme="pro"] .tin input { color: #f9fafb; }
+  .p-user { color: #39ff14; font-weight: 700; } .p-path { color: #4aa8ff; font-weight: 700; } .p-sym { color: #c8f7c5; }
+  [data-theme="pro"] .p-user { color: #4ade80; } [data-theme="pro"] .p-path { color: #60a5fa; }
+  .o-dir { color: #4aa8ff; font-weight: 700; } .o-link { color: #2ee6e6; } .o-exec { color: #39ff14; font-weight: 700; } .o-dev { color: #ffd23a; }
+  .o-err { color: #ff6b8b; } .o-note { color: #8fb88c; font-style: italic; } .o-dim { color: #6f8f6c; } .o-ok { color: #39ff14; } .o-warn { color: #ffb000; }
+  .o-head { color: #eaffea; font-weight: 700; } .o-teach { color: #9fe8ff; }
+  [data-theme="pro"] .o-note { color: #9ca3af; } [data-theme="pro"] .o-dim { color: #9ca3af; } [data-theme="pro"] .o-teach { color: #93c5fd; }
+  .o-cmd { color: #ffffff; }
+
+  /* side panel */
+  .panel2 { border-left: 1px solid var(--line); overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; background: var(--bg); }
+  .panel2 h4 { margin: 0 0 6px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  .mcard .mtitle { font-size: 18px; font-weight: 700; color: var(--head); margin: 2px 0 6px; }
+  .mcard .concept { color: var(--ink2); font-size: 13px; margin: 0 0 10px; }
+  .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .steps li { display: grid; grid-template-columns: 20px 1fr; gap: 6px; font-size: 13px; color: var(--muted); }
+  .steps li .mk { font-family: var(--mono); }
+  .steps li.cur { color: var(--ink); } .steps li.cur .mk { color: var(--accent2); }
+  .steps li.done { color: var(--ink2); } .steps li.done .mk { color: var(--ok); }
+  .steps code { font-size: 12px; }
+  .hintbox { margin-top: 10px; font-size: 12.5px; color: var(--warn); }
+  .row2 { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .btn.sm { padding: 4px 10px; font-size: 12px; }
+  .mlist { display: flex; flex-direction: column; gap: 3px; }
+  .mlist button { text-align: left; background: transparent; border: 1px solid transparent; color: var(--ink2); padding: 5px 8px; border-radius: var(--radius); display: grid; grid-template-columns: 26px 1fr auto; gap: 6px; font-size: 13px; }
+  .mlist button:hover { border-color: var(--line); }
+  .mlist button.on { border-color: var(--accent); color: var(--head); }
+  .mlist .n { font-family: var(--mono); color: var(--muted); } .mlist .st { color: var(--warn); letter-spacing: 1px; font-size: 12px; }
+  .bigtarget { font-family: var(--mono); font-size: 20px; color: var(--head); word-break: break-all; text-shadow: var(--glow); }
+  .riddle { font-size: 15px; color: var(--head); }
+  .stat3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; text-align: center; }
+  .stat3 div { border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; }
+  .stat3 b { display: block; font-size: 20px; color: var(--head); font-family: var(--mono); }
+  .stat3 span { font-size: 11px; color: var(--muted); }
+  .keys { font-size: 12px; color: var(--muted); line-height: 1.7; }
+  .keys kbd { font-family: var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; color: var(--ink2); font-size: 11px; }
+  .celebrate { border-color: var(--ok) !important; }
+  .celebrate .mtitle { color: var(--ok); }
+  .maptip { position: absolute; pointer-events: none; display: none; background: var(--card); border: 1px solid var(--accent); padding: 5px 9px; border-radius: var(--radius); font: 12px var(--mono); z-index: 3; color: var(--ink); }
+  .banner { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); font: 600 14px var(--mono); color: var(--head); background: var(--card); border: 1px solid var(--accent); padding: 6px 14px; border-radius: var(--radius); opacity: 0; transition: opacity .6s; pointer-events: none; z-index: 3; text-align: center; max-width: 80%; }
+  .banner.show { opacity: 1; }
+  @media (max-width: 900px) {
+    html, body { overflow: auto; } body { display: block; }
+    .game { grid-template-columns: 1fr; }
+    .stagewrap { height: 78vh; }
+    .panel2 { border-left: 0; border-top: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div class="scan" aria-hidden="true"></div>
+<header class="sbar">
+  <span class="slogo">SIGNAL</span>
+  <div class="modes" role="tablist">
+    <button data-mode="missions" class="on">Missions</button>
+    <button data-mode="route">Route</button>
+    <button data-mode="free">Free roam</button>
+  </div>
+  <span class="spacer"></span>
+  <span class="xp" id="xp"></span>
+  <button class="iconbtn" id="soundBtn" title="Sound on/off">🔈</button>
+  <a href="/map.html">neural map</a>
+  <a href="/">dashboard</a>
+  <div class="theme-switch" role="group" aria-label="Theme"><button data-theme-set="hacker">Hacker</button><button data-theme-set="pro">Professional</button></div>
+</header>
+<div class="game">
+  <div class="stagewrap" id="stagewrap">
+    <canvas id="map"></canvas>
+    <div class="maptip" id="maptip"></div>
+    <div class="banner" id="banner"></div>
+    <div class="term" id="term">
+      <div class="tbar"><i></i><i></i><i></i><span id="ttitle">bash — Terminus</span><span class="grow"></span><button id="termSize" title="Bigger / smaller terminal">⇕</button></div>
+      <div class="tout" id="tout" aria-live="polite"></div>
+      <div class="tin"><span id="prompt"></span>&nbsp;<input id="tin" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Type a Linux command"></div>
+    </div>
+  </div>
+  <aside class="panel2" id="side"></aside>
+</div>
+<script src="knowledge.js"></script>
+<script src="lib.js"></script>
+<script src="signal.js"></script>
+</body>
+</html>

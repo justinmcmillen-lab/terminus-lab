@@ -527,3 +527,11 @@ async function tick() {
 renderCats(); renderCmds(); renderStatic(); startQuiz(); buildLegend(); buildTree();
 tick(); loadLogs(); setInterval(loadLogs, 30000);
 showTab(store.get('tab', 'dash'));
+
+// Deep links from the standalone pages: /#files=/etc/ssh opens that folder, /#tab=learn opens a tab.
+(function deepLink() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (h.startsWith('files=')) { showTab('files'); openDir(h.slice(6) || '/'); }
+  else if (h.startsWith('tab=')) showTab(h.slice(4));
+  if (h) history.replaceState(null, '', location.pathname);
+})();

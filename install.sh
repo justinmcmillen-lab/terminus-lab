@@ -68,7 +68,13 @@ systemctl restart terminus-lab
 sleep 1
 systemctl is-active --quiet terminus-lab || { journalctl -u terminus-lab -n 30 --no-pager; die "Service failed to start (log above)."; }
 
-# 4. Firewall hint
+# 4. The TERMINUS ARCADE (from Terminus Zero): add SIGNAL and the Neural Map as neon signs
+if [ -z "${NO_ARCADE:-}" ] && [ -f /opt/terminus-zero/make_lobby.py ]; then
+  say "Adding SIGNAL and the Neural Map to the TERMINUS ARCADE"
+  python3 "$SRC/arcade/add_to_arcade.py" "$PORT" "$SRC/arcade" | tail -1 || say "(couldn't update the arcade; later run: sudo python3 $SRC/arcade/add_to_arcade.py $PORT)"
+fi
+
+# 5. Firewall hint
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   say "ufw is active. To allow the dashboard from your LAN and Tailscale:"
   echo "     sudo ufw allow $PORT/tcp"
@@ -77,6 +83,9 @@ fi
 say "Terminus Lab is running."
 for ip in $(hostname -I); do case "$ip" in *:*) ;; *) echo "     http://$ip:$PORT" ;; esac; done
 echo "     http://$(hostname):$PORT   (works over Tailscale MagicDNS)"
+echo
+echo "   SIGNAL (the game):  http://$(hostname):$PORT/signal.html"
+echo "   Neural map only:    http://$(hostname):$PORT/map.html"
 echo
 echo "   status:   systemctl status terminus-lab"
 echo "   logs:     journalctl -u terminus-lab -f"

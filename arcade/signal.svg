@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 140" width="280" height="140">
+  <defs>
+    <filter id="g" x="-30%" y="-60%" width="160%" height="220%"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="g2" x="-30%" y="-60%" width="160%" height="220%"><feGaussianBlur stdDeviation="1.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <!-- a tiny folder tree the signal flies through -->
+  <g stroke="#1f6b4a" stroke-width="1.4" fill="none" opacity=".9">
+    <path d="M140 30 Q110 40 70 52"/><path d="M140 30 Q170 40 210 52"/><path d="M140 30 L140 54"/>
+    <path d="M70 52 Q55 60 42 66"/><path d="M70 52 Q84 60 96 66"/><path d="M210 52 Q196 60 184 66"/><path d="M210 52 Q226 60 238 66"/>
+  </g>
+  <path d="M140 30 Q170 40 210 52 Q226 60 238 66" stroke="#00e5ff" stroke-width="2.4" fill="none" filter="url(#g)"/>
+  <g filter="url(#g2)">
+    <circle cx="140" cy="30" r="5" fill="#ffffff"/><circle cx="70" cy="52" r="3.5" fill="#39ff14"/><circle cx="210" cy="52" r="3.5" fill="#00e5ff"/><circle cx="140" cy="54" r="3" fill="#ffb000"/>
+    <circle cx="42" cy="66" r="2.5" fill="#39ff14"/><circle cx="96" cy="66" r="2.5" fill="#39ff14"/><circle cx="184" cy="66" r="2.5" fill="#00e5ff"/>
+    <circle cx="238" cy="66" r="4.5" fill="#ff4fd8"/>
+  </g>
+  <text x="140" y="112" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="800" font-size="40" letter-spacing="9" fill="#bff8ff" stroke="#00e5ff" stroke-width="1.5" filter="url(#g)">SIGNAL</text>
+  <text x="140" y="132" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" letter-spacing="2" fill="#39ff14" filter="url(#g2)">$ cd /learn/linux_</text>
+</svg>

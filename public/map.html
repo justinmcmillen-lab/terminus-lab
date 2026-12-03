@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="hacker">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terminus Neural Map</title>
+<meta name="description" content="Terminus as a living neural network: real folders, live processes and network traffic.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23050805'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%2300e5ff'/%3E%3Cg stroke='%2339ff14' stroke-width='1.5'%3E%3Cpath d='M16 16L6 7M16 16l11-6M16 16l-9 10M16 16l10 9'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  .mapbar { display: flex; align-items: center; gap: 14px; padding: 8px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .mapbar a { color: var(--ink2); text-decoration: none; font-size: 13px; }
+  .mapbar a:hover { color: var(--accent); }
+  .mapbar .spacer { flex: 1; }
+  #tab-dash { padding: 10px 14px; max-width: none; height: calc(100% - 52px); }
+  #tab-dash .fs3d-card { height: 100%; display: flex; flex-direction: column; }
+  #tab-dash .g3wrap { flex: 1; min-height: 0; }
+  #tab-dash .g3stage { height: 100%; }
+  #tab-dash .g3side { overflow: auto; }
+  #tab-dash .src { display: none; }
+  .g3side.hide { display: none; }
+  .g3wrap.noside { grid-template-columns: 1fr; }
+</style>
+</head>
+<body>
+<div class="scan" aria-hidden="true"></div>
+<div class="mapbar">
+  <div class="brand"><span class="logo">&gt;_</span><span class="name">TERMINUS<span class="slash">//</span>NEURAL MAP</span></div>
+  <span class="spacer"></span>
+  <a href="/signal.html">▶ play SIGNAL</a>
+  <a href="/">dashboard</a>
+  <a href="#" id="sideBtn">hide panel</a>
+  <div class="theme-switch" role="group" aria-label="Theme">
+    <button data-theme-set="hacker">Hacker</button><button data-theme-set="pro">Professional</button>
+  </div>
+</div>
+<main id="tab-dash" class="panel active">
+  <div class="card fs3d-card">
+    <h3><span id="g3name">Terminus in 3D</span> <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400" id="g3stat"></span>
+      <span class="g3ctl">
+        <span class="g3sw" id="g3modeSw"><button data-m="3d" class="on">3D</button><button data-m="2d">2D</button></span>
+        <button id="g3spin" class="on" title="Pause or resume rotation">⟳ spin</button>
+        <button id="g3procs" class="on" title="Show running processes">◉ processes</button>
+        <button id="g3signals" class="on" title="Neural signals">⚡ signals</button>
+        <button id="g3family" class="on" title="Links between each process and the process that started it">⤳ family</button>
+        <button id="g3kern" title="Also show kernel threads">kernel threads</button>
+        <button id="g3labels" title="More folder labels">labels</button>
+        <select id="g3mood" title="How busy the animation is"><option value="calm">calm</option><option value="lively">lively</option></select>
+        <select id="g3depth" title="How many folder levels deep"><option value="2">2 levels</option><option value="3" selected>3 levels</option><option value="4">4 levels</option></select>
+        <button id="g3reset" title="Reset view">reset</button>
+        <button id="g3full" title="Full screen (F)">⤢ full screen</button>
+      </span>
+    </h3>
+    <div class="g3wrap">
+      <div class="g3stage"><canvas id="g3"></canvas><div id="g3tip" class="g3tip"></div><button class="g3fsbtn" id="g3fsbtn" title="Full screen (F)" aria-label="Full screen">⤢</button><div class="g3hint">drag to rotate · scroll to zoom · click a folder to open it · F for full screen</div></div>
+      <aside class="g3side">
+        <div class="g3title">Busiest right now</div>
+        <div id="g3top"></div>
+        <div class="g3title" style="margin-top:12px">Activity</div>
+        <div id="g3feed" class="g3feed"></div>
+        <div id="g3legend" class="g3legend"></div>
+      </aside>
+    </div>
+  </div>
+</main>
+<script src="knowledge.js"></script>
+<script src="lib.js"></script>
+<script>
+  initTheme(); pollSystem();
+  const side = document.querySelector('.g3side'), wrap = document.querySelector('.g3wrap');
+  function setSide(show) { side.classList.toggle('hide', !show); wrap.classList.toggle('noside', !show); document.getElementById('sideBtn').textContent = show ? 'hide panel' : 'show panel'; store.set('mapSide', show); }
+  setSide(store.get('mapSide', true));
+  document.getElementById('sideBtn').addEventListener('click', (e) => { e.preventDefault(); setSide(side.classList.contains('hide')); });
+</script>
+<script src="fs3d.js"></script>
+</body>
+</html>

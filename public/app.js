@@ -466,51 +466,115 @@ function renderNetMap(s) {
   el.innerHTML = svg;
 }
 
-// ============================================================ TERMINALS (Terminus Console)
-// The terminals themselves live in a separate, password-protected service that only listens on
-// your tailnet. This dashboard stays look-only: it just shows that service in a frame.
-const termState = { shownFor: null, reach: null };
-function renderTerm(s) {
+// ============================================================ TERMINALS
+// Real terminals right here in the dashboard. The dashboard passes them to the Terminus Console
+// helper (runs as you, asks for your password) and only for visitors on your tailnet.
+const TERM = { state: null, tabs: [], cur: null, devs: [] };
+const TVALID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+async function termCheck(s) {
   const c = s.console || { installed: false };
-  const ts = s.net.tailscale || {};
-  const tsHost = ts.self && ts.self.name ? ts.self.name.toLowerCase() : s.hostname.toLowerCase();
-  const tsUrl = c.port && ts.self && ts.self.ip ? `http://${ts.self.ip}:${c.port}/` : null;
-  const here = `http://${location.hostname}:${c.port}/`;
-  if (!c.installed) {
-    termState.shownFor = null;
-    $('#termstat').textContent = '· not installed';
-    $('#termtools').innerHTML = '';
-    $('#termbody').innerHTML = `<p>Real terminal windows for Terminus and every device on your tailnet (the Cardputer, Proxmox, your iMac…), right in the browser. They come from <b>Terminus Console</b>, a separate service so this dashboard stays look-only.</p>
-      <ul class="steps2"><li>Only reachable over <b>Tailscale</b>, never your home Wi-Fi</li><li>Needs a <b>password</b> before any terminal opens</li><li>Windows keep running when you close them (tmux), so you can pick up from any device</li><li>Asks your username on each device the first time, and offers to set up an SSH key so you won't need passwords after that</li></ul>
-      <p style="margin-top:14px">To install it, run this on Terminus (it asks you to choose a password):</p>
+  if (!c.installed) return 'notinstalled';
+  try {
+    const r = await fetch('/term/api/session', { cache: 'no-store' });
+    if (r.status === 403) return 'offtailnet';
+    if (r.status === 404) return 'notinstalled';
+    if (r.status === 502) return 'notrunning';
+    const j = await r.json();
+    return j.authed ? 'ready' : 'login';
+  } catch { return 'notrunning'; }
+}
+async function renderTerm(s) {
+  if (TERM.busy) return; TERM.busy = true;
+  let st; try { st = await termCheck(s); } finally { TERM.busy = false; }
+  if (st === TERM.state) { if (st === 'ready') termLoadDevices(); return; }
+  TERM.state = st;
+  const body = $('#termbody'), ts = s.net.tailscale || {};
+  $('#termstat').textContent = st === 'ready' ? '· tailnet only · password protected' : '';
+  $('#termtools').innerHTML = st === 'ready' ? '<button id="tSignout" title="Sign out of the terminals">sign out</button>' : '';
+  if (st === 'notinstalled') {
+    body.innerHTML = `<p>Real terminal windows for Terminus and every device on your tailnet (the Cardputer, Proxmox, your iMac…), right here.</p>
+      <ul class="steps2"><li>Works only when you've opened this dashboard over <b>Tailscale</b></li><li>Asks for a <b>password</b> before any terminal opens</li><li>Windows keep running when you close them, so you can pick up from any device</li><li>Asks your username on each device the first time, and offers to set up an SSH key so you won't need passwords after that</li></ul>
+      <p style="margin-top:14px">To turn it on, run this on Terminus once (it asks you to choose a password):</p>
       <pre>cd ~/terminus-lab && git pull && sudo ./console/install-console.sh</pre>`;
-    return;
+  } else if (st === 'notrunning') {
+    body.innerHTML = `<p class="err">The terminal helper isn't running.</p><pre>sudo systemctl restart terminus-console\njournalctl -u terminus-console -n 30</pre>`;
+  } else if (st === 'offtailnet') {
+    const port = location.port || '80', host = ts.self && ts.self.name ? ts.self.name.toLowerCase() : s.hostname.toLowerCase();
+    body.innerHTML = `<p>For safety, terminals only open when you reach this dashboard over <b>Tailscale</b>. You opened it as <b class="mono">${esc(location.hostname)}</b>, which is your home network.</p>
+      <p><a class="btn" href="http://${esc(host)}:${esc(port)}/#tab=term">open the dashboard via Tailscale</a> ${ts.self && ts.self.ip ? `<a class="btn ghost" href="http://${esc(ts.self.ip)}:${esc(port)}/#tab=term">or http://${esc(ts.self.ip)}:${esc(port)}</a>` : ''}</p>
+      <p class="muted" style="font-size:12px">Tailscale must be switched on for this device.</p>`;
+  } else if (st === 'login') {
+    body.innerHTML = `<form class="tlogin" id="tLogin"><div class="tl-title">&gt;_ Sign in to the terminals</div><p class="muted">The password you chose when you turned terminals on.</p>
+      <input type="password" id="tPw" placeholder="password" autocomplete="current-password"><button class="btn">Sign in</button><div class="err" id="tErr"></div></form>`;
+    $('#tPw').focus();
+    $('#tLogin').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const r = await fetch('/term/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#tPw').value }) }).catch(() => null);
+      if (r && r.ok) { TERM.state = null; renderTerm(window.lastSys); return; }
+      const j = r ? await r.json().catch(() => ({})) : {};
+      $('#tErr').textContent = j.error || 'Could not reach the terminal helper.';
+      $('#tPw').select();
+    });
+  } else if (st === 'ready') {
+    body.innerHTML = `<div class="tlayout">
+      <aside class="tside">
+        <button class="tdev" data-t="terminus" data-l="Terminus"><span class="dot up"></span><span><b>Terminus</b> <span class="muted">this server</span></span><span class="muted">shell</span></button>
+        <div class="th">Your tailnet</div><div id="tDevs"><p class="muted">loading…</p></div>
+        <div class="th">Something else</div>
+        <form class="tother" id="tOther"><input id="tOtherIn" placeholder="name or IP" spellcheck="false" autocomplete="off"><button class="btn sm">ssh</button></form>
+        <p class="tnote">Close a window and it keeps running: open the same device again to pick up where you left off. Type <code>exit</code> to really end one.</p>
+      </aside>
+      <div class="tmain">
+        <div class="ttabs" id="tTabs"><span class="ttools"><button id="tAsk" title="Ask for the username again on this device">change user</button><button id="tRe" title="Reconnect this window">↻ reconnect</button><button id="tPop" title="Open this terminal in its own browser tab">⤢ pop out</button></span></div>
+        <div class="tframes" id="tFrames"><div class="tempty" id="tEmpty">Pick a device on the left.<br><b>Terminus</b> gives you a shell right here on the server.<br>Tailnet devices open with <b>ssh</b>. The first time, it asks your username and offers to set up a key so you won't need a password again.</div></div>
+      </div></div>`;
+    TERM.tabs = []; TERM.cur = null;
+    $('.tdev[data-t="terminus"]').addEventListener('click', () => termOpen('terminus', 'Terminus'));
+    $('#tOther').addEventListener('submit', (e) => { e.preventDefault(); const v = $('#tOtherIn').value.trim(); if (v) { termOpen(v, v); $('#tOtherIn').value = ''; } });
+    $('#tAsk').addEventListener('click', () => { if (TERM.cur && TERM.cur.t !== 'terminus') termOpen(TERM.cur.t, TERM.cur.l, true); });
+    $('#tRe').addEventListener('click', () => { if (TERM.cur) TERM.cur.frame.src = termUrl(TERM.cur.t); });
+    $('#tPop').addEventListener('click', () => { if (TERM.cur) window.open(termUrl(TERM.cur.t), '_blank'); });
+    $('#tSignout').addEventListener('click', async () => { await fetch('/term/api/logout', { method: 'POST' }).catch(() => {}); TERM.state = null; renderTerm(window.lastSys); });
+    termLoadDevices();
+    for (const [t, l] of store.get('term.open', [])) termOpen(t, l, false, true);
+    const c = TERM.tabs.find((x) => x.t === store.get('term.cur', null)); if (c) termShow(c);
   }
-  if (!c.active) {
-    termState.shownFor = null;
-    $('#termstat').textContent = '· not running';
-    $('#termtools').innerHTML = '';
-    $('#termbody').innerHTML = `<p class="err">Terminus Console is installed but not running.</p><pre>sudo systemctl start terminus-console\njournalctl -u terminus-console -n 30</pre>`;
-    return;
+}
+const termUrl = (t, ask) => '/term/tty/' + (t === 'terminus' && !ask ? '' : '?' + [t === 'terminus' ? null : t, ask ? 'ask' : null].filter(Boolean).map((a) => 'arg=' + encodeURIComponent(a)).join('&'));
+function termOpen(t, label, ask, quiet) {
+  if (!TVALID.test(t)) { if (!quiet) toast('That isn\'t a device name or IP'); return; }
+  let tab = TERM.tabs.find((x) => x.t === t);
+  if (tab && ask) tab.frame.src = termUrl(t, true);
+  if (!tab) {
+    const frame = document.createElement('iframe');
+    frame.src = termUrl(t, ask); frame.title = 'Terminal: ' + (label || t); frame.setAttribute('allow', 'clipboard-read; clipboard-write');
+    $('#tFrames').appendChild(frame);
+    const el = document.createElement('div'); el.className = 'ttab';
+    el.innerHTML = `<b>${esc(label || t)}</b><span class="x" title="Close this window (its session keeps running)">✕</span>`;
+    $('#tTabs').insertBefore(el, $('#tTabs .ttools'));
+    tab = { t, l: label || t, frame, el };
+    el.addEventListener('click', (e) => { if (e.target.classList.contains('x')) termClose(tab); else termShow(tab); });
+    TERM.tabs.push(tab);
   }
-  if (termState.shownFor === here) return;                     // already showing: don't reload the terminals
-  $('#termstat').textContent = '· tailnet only · password protected';
-  $('#termtools').innerHTML = `<a href="${esc(here)}" target="_blank" rel="noopener">⤢ open in its own tab</a>`;
-  $('#termbody').innerHTML = '<p class="muted">connecting…</p>';
-  termState.shownFor = here;
-  // can this browser reach the console at the same address it used for the dashboard?
-  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 3500);
-  fetch(here + 'ping', { mode: 'no-cors', signal: ctl.signal }).then(() => {
-    clearTimeout(timer);
-    $('#termbody').innerHTML = `<iframe class="termframe" src="${esc(here)}" title="Terminus Console" allow="clipboard-read; clipboard-write"></iframe>
-      <p class="src">Sign in with your console password. Close a window and its session keeps running; open the same device again to pick up where you left off. Type <code>exit</code> to really end one.</p>`;
-  }).catch(() => {
-    clearTimeout(timer);
-    $('#termbody').innerHTML = `<p>This browser opened the dashboard as <b class="mono">${esc(location.hostname)}</b>, which isn't Terminus's Tailscale address, and the console only answers on your tailnet.</p>
-      <p>Open it with the Tailscale address instead (Tailscale must be on for this device):</p>
-      <p>${tsUrl ? `<a class="btn" href="${esc(tsUrl)}" target="_blank" rel="noopener">open ${esc(tsUrl)}</a>` : ''} <a class="btn ghost" href="http://${esc(tsHost)}:${c.port}/" target="_blank" rel="noopener">open http://${esc(tsHost)}:${c.port}/</a></p>
-      <p class="muted" style="font-size:12px">Tip: open this dashboard as <span class="mono">http://${esc(tsHost)}:${esc(location.port || '80')}</span> and the terminals will show right here.</p>`;
-  });
+  termShow(tab);
+}
+function termShow(tab) {
+  TERM.cur = tab;
+  TERM.tabs.forEach((x) => { x.el.classList.toggle('on', x === tab); x.frame.classList.toggle('on', x === tab); });
+  const e = $('#tEmpty'); if (e) e.style.display = tab ? 'none' : '';
+  if (tab) setTimeout(() => { try { tab.frame.contentWindow.focus(); } catch {} }, 60);
+  store.set('term.open', TERM.tabs.map((x) => [x.t, x.l])); store.set('term.cur', tab ? tab.t : null);
+}
+function termClose(tab) { tab.frame.remove(); tab.el.remove(); TERM.tabs.splice(TERM.tabs.indexOf(tab), 1); termShow(TERM.tabs[TERM.tabs.length - 1] || null); }
+async function termLoadDevices() {
+  if (termLoadDevices.t && Date.now() - termLoadDevices.t < 30000) return;
+  termLoadDevices.t = Date.now();
+  const r = await fetch('/term/api/devices', { cache: 'no-store' }).catch(() => null);
+  if (!r || r.status === 401) { TERM.state = null; return; }
+  const d = await r.json();
+  const box = $('#tDevs'); if (!box) return;
+  box.innerHTML = !d.tailscale ? '<p class="muted">Tailscale status isn\'t available.</p>' : d.devices.map((x) => `<button class="tdev${x.online ? '' : ' off'}" data-t="${esc(x.target)}" data-l="${esc(x.name)}" title="ssh ${esc(x.target)} (${esc(x.ip || '')})"><span class="dot${x.online ? ' up' : ''}"></span><span><b>${esc(x.name)}</b></span><span class="muted">${esc(x.os || '')}</span></button>`).join('') || '<p class="muted">No other devices.</p>';
+  $$('#tDevs .tdev').forEach((b) => b.addEventListener('click', () => termOpen(b.dataset.t, b.dataset.l)));
 }
 
 // ============================================================ LEARN

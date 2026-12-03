@@ -20,8 +20,7 @@ UNIT=/etc/systemd/system/terminus-console.service
 PORT="${CONSOLE_PORT:-$(sed -n 's/^Environment=PORT=//p' "$UNIT" 2>/dev/null || true)}"
 PORT="${PORT:-7681}"
 
-command -v tailscale >/dev/null || die "Tailscale isn't installed. Terminus Console only listens on your tailnet, so it needs Tailscale."
-tailscale ip -4 >/dev/null 2>&1 || die "Tailscale isn't connected. Run: sudo tailscale up"
+command -v tailscale >/dev/null || say "Note: Tailscale isn't installed. The Terminals tab only opens for visitors on your tailnet (or on Terminus itself)."
 NODE="$(command -v node || true)"; [ -n "$NODE" ] || die "Node.js not found (sudo apt install nodejs)"
 
 # 1. the terminal engine (ttyd) and tmux
@@ -55,7 +54,8 @@ command -v tmux >/dev/null || { say "Installing tmux"; apt-get install -y tmux >
 # 2. the program files (owned by root so nothing can quietly change them)
 say "Installing to $DEST (terminals will run as $CUSER)"
 install -d -m 0755 "$DEST"
-install -m 0644 "$SRC/console-server.js" "$SRC/console.html" "$SRC/tmux.conf" "$DEST/"
+install -m 0644 "$SRC/console-server.js" "$SRC/tmux.conf" "$DEST/"
+rm -f "$DEST/console.html"   # older versions had their own page; the terminals now live in the dashboard
 install -m 0755 "$SRC/terminus-connect" /usr/local/bin/terminus-connect
 
 # 3. the password (stored only as a scrypt hash, readable only by you)
@@ -83,14 +83,14 @@ fi
 say "Installing the terminus-console service"
 cat > "$UNIT" <<EOF
 [Unit]
-Description=Terminus Console - browser terminals for the tailnet (password protected)
-After=network-online.target tailscaled.service
-Wants=network-online.target
+Description=Terminus Console helper - the terminals in the Terminus Lab dashboard (localhost only, password protected)
+After=network.target
 
 [Service]
 Type=simple
 User=$CUSER
 Environment=PORT=$PORT
+Environment=BIND=127.0.0.1
 Environment=HOME=$CHOME
 ExecStart=$NODE $DEST/console-server.js
 WorkingDirectory=$CHOME
@@ -109,9 +109,7 @@ systemctl restart terminus-console
 sleep 2
 systemctl is-active --quiet terminus-console || { journalctl -u terminus-console -n 30 --no-pager; die "It didn't start (log above)."; }
 
-TSIP="$(tailscale ip -4 | head -n1)"
-say "Terminus Console is running, for your tailnet only:"
-echo "     http://$(hostname):$PORT     (or http://$TSIP:$PORT)"
-echo "   It's also in the Terminals tab of the Terminus Lab dashboard."
+say "Done. Open the Terminals tab on your Terminus Lab dashboard (over Tailscale), e.g. http://$(hostname):PORT/#tab=term"
+echo "   (PORT is your dashboard's port, usually 8091.) Sign in with the password you just chose."
 echo "   New password later:   sudo RESET_PASSWORD=1 ./console/install-console.sh"
 echo "   Remove it:            sudo ./console/uninstall-console.sh"

@@ -8,6 +8,7 @@
 
 'use strict';
 const http = require('http');
+const net = require('net');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -467,6 +468,32 @@ async function procs3d() {
   return { time: Date.now(), procs };
 }
 
+// ------------------------------------------------- Terminals tab (passes through to Terminus Console)
+// The dashboard itself never runs a shell. The Terminals tab's requests are passed to the Terminus
+// Console helper (which runs as you, listens only on 127.0.0.1 and asks for your password), and only
+// for visitors who reached the dashboard over Tailscale or on Terminus itself: never plain home Wi-Fi.
+function viaTailnet(req) {
+  const a = String(req.socket.localAddress || '').replace(/^::ffff:/, '');
+  if (a === '127.0.0.1' || a === '::1') return true;                          // on Terminus itself
+  const m = a.match(/^100\.(\d+)\./); if (m && +m[1] >= 64 && +m[1] <= 127) return true;   // Tailscale 100.64.0.0/10
+  return /^fd7a:115c:a1e0:/i.test(a);                                        // Tailscale IPv6
+}
+async function consolePort() { const c = await cached('console', 10e3, consoleInfo); return c.installed ? c.port : null; }
+function termHeaders(req) {
+  const h = { ...req.headers, 'x-forwarded-prefix': '/term', 'x-forwarded-for': String(req.socket.remoteAddress || '').replace(/^::ffff:/, '') };
+  delete h.host; return h;
+}
+async function termProxy(req, res) {
+  if (!viaTailnet(req)) return send(res, 403, { error: 'tailnet-only' });
+  const port = await consolePort();
+  if (!port) return send(res, 404, { error: 'not-installed' });
+  const p = http.request({ host: '127.0.0.1', port, path: req.url.slice(5) || '/', method: req.method, headers: { ...termHeaders(req), host: '127.0.0.1' } }, (r) => {
+    res.writeHead(r.statusCode, r.headers); r.pipe(res);
+  });
+  p.on('error', () => send(res, 502, { error: 'not-running' }));
+  req.pipe(p);
+}
+
 // ------------------------------------------------------------- http server
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon' };
 function send(res, code, body, type = 'application/json') {
@@ -475,6 +502,7 @@ function send(res, code, body, type = 'application/json') {
 }
 const server = http.createServer(async (req, res) => {
   try {
+    if (req.url === '/term' || req.url.startsWith('/term/')) return termProxy(req, res);
     if (req.method !== 'GET') return send(res, 405, { error: 'Terminus Lab is read-only' });
     const url = new URL(req.url, 'http://x');
     const q = url.searchParams;
@@ -497,6 +525,20 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     send(res, 500, { error: String(e && e.message || e) });
   }
+});
+
+// terminals stream over WebSockets: pass /term/ ones to the helper (tailnet visitors only)
+server.on('upgrade', async (req, sock, head) => {
+  const port = req.url.startsWith('/term/') && viaTailnet(req) ? await consolePort() : null;
+  if (!port) { sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+  const up = net.connect(port, '127.0.0.1', () => {
+    let h = `${req.method} ${req.url.slice(5)} HTTP/1.1\r\n`;
+    const hd = termHeaders(req); hd.host = '127.0.0.1';
+    for (const [k, v] of Object.entries(hd)) h += `${k}: ${v}\r\n`;
+    up.write(h + '\r\n'); if (head && head.length) up.write(head);
+    sock.pipe(up).pipe(sock);
+  });
+  up.on('error', () => sock.destroy()); sock.on('error', () => up.destroy());
 });
 
 (async () => {

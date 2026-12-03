@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-// Terminus Console — real terminals in the browser, for your tailnet only.
+// Terminus Console helper: the engine behind the dashboard's Terminals tab.
 //
-//  * Listens ONLY on Terminus's Tailscale address (100.x.y.z), never on your home Wi-Fi.
-//  * Every page and terminal needs your password (stored as a scrypt hash, never in plain text).
-//  * The terminals come from ttyd, which this program starts on a private Unix socket that only
-//    your own user can open, so nothing else on Terminus can reach a shell through it.
+// You never open this directly. The Terminus Lab dashboard (port 8090/8091) shows the terminals
+// in its Terminals tab and passes them through to this helper, only for visitors on your tailnet.
+//
+//  * Listens only on 127.0.0.1 (Terminus itself), never on any network.
+//  * Every terminal needs your password (stored only as a scrypt hash). Wrong guesses lock you out.
 //  * Runs as you, so the terminals are exactly like SSHing in from your iMac (sudo included).
+//    The dashboard runs as the locked-down user "termlab", which is why this helper exists.
+//  * The terminals themselves come from ttyd, started here on a private socket only you can open.
 //
 // Zero dependencies: Node's built-in modules only (Node 18+).
 'use strict';
@@ -30,12 +33,12 @@ if (process.argv[2] === '--hash') {
 }
 
 const PORT = parseInt(process.env.PORT || '7681', 10);
+const BIND = process.env.BIND || '127.0.0.1';
 const HOME = os.homedir();
 const CONF = path.join(HOME, '.config', 'terminus-console');
 const HASH_FILE = path.join(CONF, 'password.hash');
 const RUN = process.env.RUNTIME_DIRECTORY || path.join(CONF, 'run');
 const SOCK = path.join(RUN, 'ttyd.sock');
-const PUB = __dirname;
 const SESSION_DAYS = 7;
 const CONNECT = process.env.TC_CONNECT || '/usr/local/bin/terminus-connect';
 
@@ -57,10 +60,16 @@ function newSession() { const t = crypto.randomBytes(32).toString('hex'); sessio
 function cookies(req) { const o = {}; for (const p of (req.headers.cookie || '').split(';')) { const i = p.indexOf('='); if (i > 0) o[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); } return o; }
 function authed(req) { const t = cookies(req).tc; const exp = t && sessions.get(t); if (!exp) return false; if (exp < Date.now()) { sessions.delete(t); return false; } return true; }
 setInterval(() => { const now = Date.now(); for (const [t, e] of sessions) if (e < now) sessions.delete(t); }, 3600e3);
-// slow down password guessing: 5 wrong tries from one address = 60 second wait, doubling after that
-const fails = new Map();
-function locked(ip) { const f = fails.get(ip); return f && f.until > Date.now() ? Math.ceil((f.until - Date.now()) / 1000) : 0; }
-function failed(ip) { const f = fails.get(ip) || { n: 0, until: 0 }; f.n++; if (f.n >= 5) { f.until = Date.now() + 60e3 * Math.pow(2, Math.min(5, f.n - 5)); } fails.set(ip, f); }
+// Slow down password guessing: 5 wrong from one address = 1 minute wait, doubling after that.
+// Also a global limit, in case someone tries from many addresses.
+const fails = new Map(); let globalFails = [];
+function clientIp(req) { return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '?').split(',')[0].trim(); }
+function locked(ip) {
+  const now = Date.now(); globalFails = globalFails.filter((t) => now - t < 10 * 60e3);
+  if (globalFails.length >= 25) return 300;
+  const f = fails.get(ip); return f && f.until > now ? Math.ceil((f.until - now) / 1000) : 0;
+}
+function failed(ip) { globalFails.push(Date.now()); const f = fails.get(ip) || { n: 0, until: 0 }; f.n++; if (f.n >= 5) f.until = Date.now() + 60e3 * Math.pow(2, Math.min(5, f.n - 5)); fails.set(ip, f); }
 
 // ------------------------------------------------------------------ ttyd (the terminal engine)
 const THEME = { background: '#020402', foreground: '#c8f7c5', cursor: '#39ff14', selectionBackground: '#1d4a22', black: '#0b0f0b', green: '#39ff14', brightGreen: '#7dff5c', blue: '#4aa8ff', brightBlue: '#7cc0ff', cyan: '#00e5ff', yellow: '#ffd23a', red: '#ff5f7a', magenta: '#ff4fd8', white: '#d8f5d4' };
@@ -68,91 +77,62 @@ let ttyd = null;
 function startTtyd() {
   try { fs.unlinkSync(SOCK); } catch {}
   const args = ['-i', SOCK, '-b', '/tty', '-W', '-a', '-q',
-    '-t', 'fontSize=15', '-t', 'disableLeaveAlert=true', '-t', 'titleFixed=Terminus Console',
+    '-t', 'fontSize=15', '-t', 'disableLeaveAlert=true', '-t', 'titleFixed=Terminus',
     '-t', 'fontFamily=JetBrains Mono, Fira Code, DejaVu Sans Mono, Menlo, monospace',
     '-t', 'theme=' + JSON.stringify(THEME), CONNECT];
   ttyd = spawn(process.env.TTYD || 'ttyd', args, { stdio: ['ignore', 'inherit', 'inherit'] });
-  ttyd.on('error', (e) => console.error('ttyd could not start:', e.message, '(install it: sudo apt install ttyd)'));
+  ttyd.on('error', (e) => console.error('ttyd could not start:', e.message));
   ttyd.on('exit', (code) => { console.error(`ttyd stopped (${code}); restarting in 3s`); setTimeout(startTtyd, 3000); });
 }
 process.on('SIGTERM', () => { if (ttyd) ttyd.kill(); process.exit(0); });
 
 // ------------------------------------------------------------------ devices (from Tailscale)
-function tailscaleStatus() {
+function devices() {
   return new Promise((resolve) => execFile('tailscale', ['status', '--json'], { timeout: 5000 }, (err, out) => {
-    if (err) return resolve(null);
-    try { resolve(JSON.parse(out)); } catch { resolve(null); }
+    let j; try { j = err ? null : JSON.parse(out); } catch { j = null; }
+    if (!j) return resolve({ tailscale: false, devices: [] });
+    const magic = !!(j.CurrentTailnet && j.CurrentTailnet.MagicDNSEnabled);
+    const list = Object.values(j.Peer || {}).map((p) => {
+      const short = (p.DNSName || '').split('.')[0];
+      return { name: p.HostName || short, target: magic && short ? short : (p.TailscaleIPs || [])[0], ip: (p.TailscaleIPs || [])[0], os: p.OS, online: !!p.Online };
+    }).filter((d) => d.target).sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
+    resolve({ tailscale: true, devices: list });
   }));
-}
-async function devices() {
-  const j = await tailscaleStatus();
-  if (!j) return { tailscale: false, devices: [] };
-  const magic = !!(j.CurrentTailnet && j.CurrentTailnet.MagicDNSEnabled);
-  const list = Object.values(j.Peer || {}).map((p) => {
-    const short = (p.DNSName || '').split('.')[0];
-    return { name: p.HostName || short, target: magic && short ? short : (p.TailscaleIPs || [])[0], ip: (p.TailscaleIPs || [])[0], os: p.OS, online: !!p.Online };
-  }).filter((d) => d.target).sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
-  return { tailscale: true, self: j.Self && j.Self.HostName, devices: list };
 }
 
 // ------------------------------------------------------------------ http
-function send(res, code, body, type = 'text/html; charset=utf-8', extra = {}) {
-  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...extra });
-  res.end(body);
-}
-function frameHeaders(req) {
-  // the Terminus Lab dashboard (same host, another port) may show the console in a frame
-  const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/[^\w.\-[\]:]/g, '');
-  return { 'Content-Security-Policy': `frame-ancestors 'self' http://${host}:*` };
-}
-function loginPage(msg = '') {
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Terminus Console · sign in</title>
-<style>body{margin:0;height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 50% 30%,#0b2a0f,#020402 70%);color:#c8f7c5;font:15px "JetBrains Mono","DejaVu Sans Mono",Menlo,monospace}
-form{border:1px solid #1d4a22;padding:28px 30px;width:min(340px,86vw);background:rgba(8,20,10,.8);box-shadow:0 0 30px rgba(57,255,20,.08)}
-h1{margin:0 0 4px;font-size:18px;color:#39ff14;letter-spacing:.12em;text-shadow:0 0 8px rgba(57,255,20,.5)}p{margin:0 0 18px;color:#6fbf6a;font-size:12.5px}
-input{width:100%;box-sizing:border-box;background:#020402;border:1px solid #1d4a22;color:#eaffea;padding:10px;font:inherit;margin-bottom:12px;outline:none}input:focus{border-color:#39ff14}
-button{width:100%;padding:10px;background:#39ff14;color:#020402;border:0;font:inherit;font-weight:700;cursor:pointer}.m{color:#ff6b8b;font-size:13px;margin:0 0 12px}</style></head>
-<body><form method="post" action="/login"><h1>&gt;_ TERMINUS CONSOLE</h1><p>Real terminals on Terminus. Tailnet only.</p>${msg ? `<div class="m">${msg}</div>` : ''}
-<input type="password" name="password" placeholder="password" autofocus autocomplete="current-password"><button>Sign in</button></form></body></html>`;
-}
-function readBody(req, max = 4096) {
-  return new Promise((resolve) => { let b = ''; req.on('data', (d) => { b += d; if (b.length > max) req.destroy(); }); req.on('end', () => resolve(b)); });
-}
+const HDR = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "frame-ancestors 'self'" };
+function json(res, code, obj, extra = {}) { res.writeHead(code, { 'Content-Type': 'application/json', ...HDR, ...extra }); res.end(JSON.stringify(obj)); }
+function readBody(req, max = 4096) { return new Promise((resolve) => { let b = ''; req.on('data', (d) => { b += d; if (b.length > max) req.destroy(); }); req.on('end', () => resolve(b)); }); }
+const prefixOf = (req) => (String(req.headers['x-forwarded-prefix'] || '').match(/^\/[\w-]+$/) || [''])[0];
 function proxy(req, res) {
   const headers = { ...req.headers }; delete headers.cookie;
-  const p = http.request({ socketPath: SOCK, path: req.url, method: req.method, headers }, (r) => {
-    res.writeHead(r.statusCode, { ...r.headers, ...frameHeaders(req) }); r.pipe(res);
-  });
-  p.on('error', () => send(res, 502, 'The terminal engine (ttyd) is not running yet. Check: systemctl status terminus-console'));
+  const p = http.request({ socketPath: SOCK, path: req.url, method: req.method, headers }, (r) => { res.writeHead(r.statusCode, { ...r.headers, ...HDR }); r.pipe(res); });
+  p.on('error', () => { res.writeHead(502, { 'Content-Type': 'text/plain' }); res.end('The terminal engine (ttyd) is not running yet. On Terminus: systemctl status terminus-console'); });
   req.pipe(p);
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
-  const ip = req.socket.remoteAddress;
-  if (url.pathname === '/ping') return send(res, 204, '', 'text/plain', { 'Access-Control-Allow-Origin': '*' });
-  if (url.pathname === '/login' && req.method === 'POST') {
+  const ip = clientIp(req), prefix = prefixOf(req);
+  const cookie = (t, age) => `tc=${t}; HttpOnly; SameSite=Strict; Path=${prefix || ''}/; Max-Age=${age}`;
+  if (url.pathname === '/api/session') return json(res, 200, { authed: authed(req), passwordSet: fs.existsSync(HASH_FILE) });
+  if (url.pathname === '/api/login' && req.method === 'POST') {
     const wait = locked(ip);
-    if (wait) return send(res, 429, loginPage(`Too many wrong passwords. Try again in ${wait}s.`), undefined, frameHeaders(req));
-    const pw = new URLSearchParams(await readBody(req)).get('password') || '';
-    if (!checkPassword(pw)) { failed(ip); return send(res, 401, loginPage('Wrong password.'), undefined, frameHeaders(req)); }
+    if (wait) return json(res, 429, { error: `Too many wrong passwords. Try again in ${wait} seconds.` });
+    let pw = ''; try { pw = JSON.parse(await readBody(req)).password || ''; } catch {}
+    if (!checkPassword(pw)) { failed(ip); return json(res, 401, { error: 'Wrong password.' }); }
     fails.delete(ip);
-    const t = newSession();
-    res.writeHead(303, { Location: '/', 'Set-Cookie': `tc=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`, 'Cache-Control': 'no-store' });
-    return res.end();
+    return json(res, 200, { ok: true }, { 'Set-Cookie': cookie(newSession(), SESSION_DAYS * 86400) });
   }
-  if (url.pathname === '/logout') {
-    sessions.delete(cookies(req).tc);
-    res.writeHead(303, { Location: '/', 'Set-Cookie': 'tc=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' }); return res.end();
+  if (url.pathname === '/api/logout' && req.method === 'POST') { sessions.delete(cookies(req).tc); return json(res, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) }); }
+  if (!authed(req)) {
+    if (url.pathname.startsWith('/tty') && !url.pathname.includes('.')) { res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', ...HDR }); return res.end('<body style="background:#020402;color:#c8f7c5;font:14px monospace;padding:20px">Signed out. Sign in again on the dashboard\'s Terminals tab.</body>'); }
+    return json(res, 401, { error: 'Sign in first.' });
   }
-  if (!authed(req)) return send(res, url.pathname.startsWith('/tty') || url.pathname.startsWith('/api') ? 401 : 200, loginPage(), undefined, frameHeaders(req));
   if (url.pathname.startsWith('/tty')) return proxy(req, res);
-  if (url.pathname === '/api/devices') return send(res, 200, JSON.stringify(await devices()), 'application/json');
-  if (url.pathname === '/' || url.pathname === '/index.html') {
-    const html = fs.readFileSync(path.join(PUB, 'console.html'), 'utf8');
-    return send(res, 200, html, undefined, frameHeaders(req));
-  }
-  send(res, 404, 'Not found', 'text/plain');
+  if (url.pathname === '/api/devices') return json(res, 200, await devices());
+  json(res, 404, { error: 'Terminus Console lives in the Terminals tab of the Terminus Lab dashboard.' });
 });
 
 // terminals talk over WebSockets: pass those straight through to ttyd, after the password check
@@ -169,16 +149,7 @@ server.on('upgrade', (req, sock, head) => {
   sock.on('error', () => up.destroy());
 });
 
-// ------------------------------------------------------------------ start: bind to the Tailscale address only
-function tailscaleIp() {
-  if (process.env.BIND) return Promise.resolve(process.env.BIND);        // for testing
-  return new Promise((resolve) => execFile('tailscale', ['ip', '-4'], { timeout: 5000 }, (err, out) => resolve(err ? null : String(out).trim().split('\n')[0] || null)));
-}
-(async function start() {
-  if (!fs.existsSync(HASH_FILE)) console.error(`No password set (${HASH_FILE}). Run the installer: sudo ./console/install-console.sh`);
-  let ip;
-  while (!(ip = await tailscaleIp())) { console.error('Waiting for Tailscale to come up…'); await new Promise((r) => setTimeout(r, 5000)); }
-  startTtyd();
-  server.listen(PORT, ip, () => console.log(`Terminus Console on http://${ip}:${PORT} (tailnet only)`));
-  server.on('error', (e) => { console.error(e.message); process.exit(1); });
-})();
+if (!fs.existsSync(HASH_FILE)) console.error(`No password set (${HASH_FILE}). Run: sudo ./console/install-console.sh`);
+startTtyd();
+server.listen(PORT, BIND, () => console.log(`Terminus Console helper on ${BIND}:${PORT} (only the dashboard talks to it)`));
+server.on('error', (e) => { console.error(e.message); process.exit(1); });

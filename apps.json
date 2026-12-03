@@ -34,11 +34,5 @@
     "port": 8090,
     "kind": "This dashboard",
     "where": "/opt/terminus-lab"
-  },
-  {
-    "name": "Terminus Console",
-    "port": 7681,
-    "kind": "Browser terminals (tailnet only)",
-    "where": "/opt/terminus-console"
   }
 ]

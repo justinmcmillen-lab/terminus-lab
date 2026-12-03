@@ -14,6 +14,7 @@ function bytes(n, d = 1) {
   return (i === 0 ? n.toFixed(0) : n.toFixed(d)) + ' ' + u[i];
 }
 const rate = (n) => bytes(n) + '/s';
+function mbpsFmt(bytesPerSec) { const b = (bytesPerSec || 0) * 8; return b >= 1e6 ? (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + ' Mbps' : b >= 1e3 ? Math.round(b / 1e3) + ' kbps' : Math.round(b) + ' bps'; }
 function dur(s) {
   s = Math.floor(s); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return d ? `${d}d ${h}h ${m}m` : h ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
@@ -80,7 +81,7 @@ function renderDash(s) {
     ['Memory', memPct.toFixed(0) + '%', `${bytes(s.mem.used)} of ${bytes(s.mem.total)}`, spark(hist.mem, 100, 'var(--accent2)'), 'Used = total minus "available". Linux borrows idle RAM for disk cache, and gives it back instantly when apps need it.'],
     ['Swap', s.mem.swapTotal ? swapPct.toFixed(0) + '%' : 'none', s.mem.swapTotal ? `${bytes(s.mem.swapUsed)} of ${bytes(s.mem.swapTotal)}` : 'no swap space', '', 'Disk space used as overflow RAM. Some use is fine; a lot means the machine needs more RAM or fewer services.'],
     ['Load', s.load[0].toFixed(2), `5m ${s.load[1].toFixed(2)} · 15m ${s.load[2].toFixed(2)}`, '', `Average number of processes wanting the CPU over 1, 5, 15 minutes. Below ${s.cpu.count} (your core count) means it is keeping up.`],
-    ['Network', rate(gwIf && gwIf.rates ? gwIf.rates.rxRate : 0), `▲ ${rate(gwIf && gwIf.rates ? gwIf.rates.txRate : 0)} on ${gwIf ? gwIf.name : '?'}`, spark(hist.rx, 0, 'var(--pink)'), 'Download (▼) and upload (▲) speed on the interface that leads to your router. From /proc/net/dev.'],
+    ['Internet', '▼ ' + mbpsFmt(gwIf && gwIf.rates ? gwIf.rates.rxRate : 0), `▲ ${mbpsFmt(gwIf && gwIf.rates ? gwIf.rates.txRate : 0)} on ${gwIf ? gwIf.name : '?'}`, spark(hist.rx, 0, 'var(--pink)'), 'How fast data is flowing right now through the network card that leads to your router: download (▼) and upload (▲), in megabits per second like your internet plan. This is what is in use, not the most your connection can do. From /proc/net/dev.'],
     ['Disk /', root ? (root.used / root.size * 100).toFixed(0) + '%' : '–', root ? `${bytes(root.avail)} free` : '', '', 'Space used on the main partition. Keep it under about 85%.'],
     ['Temp', hottest ? hottest.value.toFixed(0) + '°C' : '–', hottest ? `${hottest.chip} ${hottest.label}` : 'no sensors found', '', 'Hottest sensor reading. Mac mini CPUs are comfortable under about 80°C.'],
     ['Uptime', dur(s.uptime), `${s.processes.count} processes`, '', 'Time since the last boot. Run "uptime" to see the same.'],

@@ -149,9 +149,30 @@ function netRoute(chain, col, speed = 1.3) {
   }
   if (segs.length && pulses.length < 300) pulses.push({ segs, i: 0, t: 0, col, speed });
 }
+// live internet speed: what is flowing through the network card that leads to the router
+const SPEED = { hist: [], peakDown: 0, peakUp: 0, t: 0, down: 0, up: 0 };
+function mbps(bytesPerSec) { const b = bytesPerSec * 8; return b >= 1e6 ? (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + ' Mbps' : b >= 1e3 ? Math.round(b / 1e3) + ' kbps' : Math.round(b) + ' bps'; }
+function updateSpeed() {
+  const sys = G.sys; if (!sys || sys.time === SPEED.t || !sys.net.gateway) return;
+  const gi = sys.net.interfaces.find((i) => i.name === sys.net.gateway.iface); if (!gi || !gi.rates) return;
+  SPEED.t = sys.time; SPEED.down = gi.rates.rxRate; SPEED.up = gi.rates.txRate; SPEED.iface = gi.name;
+  SPEED.peakDown = Math.max(SPEED.peakDown, SPEED.down); SPEED.peakUp = Math.max(SPEED.peakUp, SPEED.up);
+  SPEED.hist.push([SPEED.down, SPEED.up]); if (SPEED.hist.length > 60) SPEED.hist.shift();
+}
+function drawSpeedSpark(x, y, w, h, align) {
+  if (SPEED.hist.length < 2) return;
+  const x0 = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
+  const max = Math.max(1, ...SPEED.hist.map((v) => Math.max(v[0], v[1])));
+  [[0, colors.pink], [1, colors.accent2]].forEach(([k, col]) => {
+    ctx.beginPath();
+    SPEED.hist.forEach((v, i) => { const px = x0 + (i / (SPEED.hist.length - 1)) * w, py = y + h - (v[k] / max) * h; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.strokeStyle = rgba(col, 0.9); ctx.lineWidth = 1.3; ctx.stroke();
+  });
+  ctx.lineWidth = 1;
+}
 function netSpawn(dt) {
   const sys = G.sys; if (!sys) return;
-  buildNet();
+  buildNet(); updateSpeed();
   const root = G.tree[0], inet = NET.byId.get('internet'), router = NET.byId.get('router');
   const nic = sys.net.gateway && NET.byId.get('nic:' + sys.net.gateway.iface);
   const bump = (k, rate, extra = 0) => { const v = (NET.acc.get(k) || 0) + (Math.min(5, Math.log10(1 + rate / 400) * 1.3) + extra) * dt * 0.35; NET.acc.set(k, v); return v; };
@@ -347,11 +368,13 @@ function frame(now) {
     const lines = [[n.label + (dim ? ' (offline)' : ''), true]];
     if (n.sub) lines.push([n.sub, false]);
     if (n.kind === 'peer' && (n.rxRate || n.txRate)) lines.push([`▼${bytes(n.rxRate || 0)}/s ▲${bytes(n.txRate || 0)}/s`, false]);
+    if (n.kind === 'internet' && SPEED.t) { lines.push([`▼ ${mbps(SPEED.down)}   ▲ ${mbps(SPEED.up)}`, 'speed'], [`peak ▼ ${mbps(SPEED.peakDown)} ▲ ${mbps(SPEED.peakUp)}`, false]); }
     let ax = n.x >= 0 ? 'left' : 'right', dx = n.x >= 0 ? h.r + 6 : -h.r - 6, dy = -((lines.length - 1) * 13) / 2;
     if (n.kind === 'router' || n.kind === 'hub') { ax = 'center'; dx = 0; dy = -h.r - 8 - (lines.length - 1) * 13; }
     if (n.kind === 'nic') { ax = 'center'; dx = 0; dy = h.r + 10; }
+    if (n.kind === 'internet') { ax = 'center'; dx = 0; dy = -h.r - 30 - (lines.length - 1) * 14; drawSpeedSpark(h.x, h.y - h.r - 24, 120, 16, 'center'); }
     ctx.textAlign = ax;
-    lines.forEach(([t, main], i) => { ctx.font = main ? `${colors.pro ? 700 : 600} 12px ${colors.font}` : `10.5px ${colors.font}`; ctx.fillStyle = main ? rgba(dim ? colors.muted : colors.pro ? colors.head : n.col, dim ? 0.7 : 1) : rgba(colors.muted, 0.9); ctx.fillText(t, h.x + dx, h.y + dy + i * 13); });
+    lines.forEach(([t, main], i) => { ctx.font = main === 'speed' ? `700 13px ${colors.font}` : main ? `${colors.pro ? 700 : 600} 12px ${colors.font}` : `10.5px ${colors.font}`; ctx.fillStyle = main === 'speed' ? rgba(colors.head, 1) : main ? rgba(dim ? colors.muted : colors.pro ? colors.head : n.col, dim ? 0.7 : 1) : rgba(colors.muted, 0.9); ctx.fillText(t, h.x + dx, h.y + dy + i * (n.kind === 'internet' ? 14 : 13)); });
   }
   ctx.textAlign = 'left';
   // most important labels first; skip any that would overlap one already drawn
@@ -387,7 +410,7 @@ wrap.addEventListener('pointermove', (e) => {
   hoverNet = nb ? nb.n : null;
   hoverNode = nb ? null : best ? best.n : null;
   const tip = $('#maptip');
-  if (nb) { const n = nb.n; tip.style.display = 'block'; tip.style.left = (mx + 14) + 'px'; tip.style.top = (my + 10) + 'px'; tip.textContent = `${n.label} ${n.sub || ''}  ·  click: ${n.kind === 'peer' || n.kind === 'hub' ? 'tailscale status' : 'ip route'}`; wrap.style.cursor = 'pointer'; n.target = Math.max(n.target, 0.6); return; }
+  if (nb) { const n = nb.n; tip.style.display = 'block'; tip.style.left = (mx + 14) + 'px'; tip.style.top = (my + 10) + 'px'; tip.textContent = `${n.label} ${n.kind === 'internet' && SPEED.t ? `▼ ${mbps(SPEED.down)} ▲ ${mbps(SPEED.up)} (in use now)` : n.sub || ''}  ·  click: ${n.kind === 'peer' || n.kind === 'hub' ? 'tailscale status' : 'ip route'}`; wrap.style.cursor = 'pointer'; n.target = Math.max(n.target, 0.6); return; }
   if (best) { tip.style.display = 'block'; tip.style.left = (mx + 14) + 'px'; tip.style.top = (my + 10) + 'px'; tip.textContent = best.n.path + '  ·  click: cd here'; wrap.style.cursor = 'pointer'; }
   else { tip.style.display = 'none'; wrap.style.cursor = ''; }
 });

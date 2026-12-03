@@ -287,7 +287,7 @@
     }
     net.key = key; net.nodes = []; net.wires = [];
     const flat = view.mode === '2d';
-    const R = flat ? { nic: 470, router: 600, inet: 730, hub: 470, peer: 590 } : { nic: 430, router: 520, inet: 610, hub: 410, peer: 520 };
+    const R = flat ? { nic: 470, router: 600, inet: 730, hub: 470, peer: 590 } : { nic: 420, router: 505, inet: 590, hub: 410, peer: 520 };
     const right = [1, 0, 0], left = [-1, 0, 0];
     const root = nodes[0];
     // the internet side
@@ -328,10 +328,31 @@
     for (let i = 0; i < chain.length - 1; i++) { const sg = netSeg(chain[i], chain[i + 1]); if (sg) segs.push(sg); }
     if (segs.length) pulses.push({ segs, i: 0, t: 0, col, rgbc: rgb(col), size, speed: 300 * M.packetSpeed, trail: [], packet: true });
   }
+  // live internet speed: what is flowing through the network card that leads to the router
+  const SPEED = { hist: [], peakDown: 0, peakUp: 0, t: 0, down: 0, up: 0 };
+  function mbps(bytesPerSec) { const b = bytesPerSec * 8; return b >= 1e6 ? (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + ' Mbps' : b >= 1e3 ? Math.round(b / 1e3) + ' kbps' : Math.round(b) + ' bps'; }
+  function updateSpeed() {
+    const sys = window.lastSys; if (!sys || sys.time === SPEED.t || !sys.net.gateway) return;
+    const gi = sys.net.interfaces.find((i) => i.name === sys.net.gateway.iface); if (!gi || !gi.rates) return;
+    SPEED.t = sys.time; SPEED.down = gi.rates.rxRate; SPEED.up = gi.rates.txRate; SPEED.iface = gi.name;
+    SPEED.peakDown = Math.max(SPEED.peakDown, SPEED.down); SPEED.peakUp = Math.max(SPEED.peakUp, SPEED.up);
+    SPEED.hist.push([SPEED.down, SPEED.up]); if (SPEED.hist.length > 60) SPEED.hist.shift();
+  }
+  function drawSpeedSpark(x, y, w, h, align) {
+    if (SPEED.hist.length < 2) return;
+    const x0 = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
+    const max = Math.max(1, ...SPEED.hist.map((v) => Math.max(v[0], v[1])));
+    [[0, colors.pink], [1, colors.accent2]].forEach(([k, col]) => {
+      ctx.beginPath();
+      SPEED.hist.forEach((v, i) => { const px = x0 + (i / (SPEED.hist.length - 1)) * w, py = y + h - (v[k] / max) * h; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+      ctx.strokeStyle = rgba(col, 0.9); ctx.lineWidth = 1.3; ctx.stroke();
+    });
+    ctx.lineWidth = 1;
+  }
   function netSpawn(dt) {
     const sys = window.lastSys;
     if (!sys || !view.net) return;
-    buildNet();
+    buildNet(); updateSpeed();
     const root = nodes[0], inet = net.byId.get('internet'), router = net.byId.get('router');
     const gwNic = sys.net.gateway && net.byId.get('nic:' + sys.net.gateway.iface);
     const bump = (k, rate) => { const v = (net.acc.get(k) || 0) + Math.min(6, Math.log10(1 + rate / 400) * 1.5) * M.packetRate * dt; net.acc.set(k, v); return v; };
@@ -641,15 +662,18 @@
       const lines = [[n.label + (dim ? ' (offline)' : ''), true]];
       if (n.sub) lines.push([n.sub, false]);
       if (n.kind === 'peer' && (n.rxRate || n.txRate)) lines.push([`▼${bytes(n.rxRate || 0)}/s ▲${bytes(n.txRate || 0)}/s`, false]);
+      if (n.kind === 'internet' && SPEED.t) { lines.push([`▼ ${mbps(SPEED.down)}   ▲ ${mbps(SPEED.up)}`, 'speed'], [`peak ▼ ${mbps(SPEED.peakDown)} ▲ ${mbps(SPEED.peakUp)}`, false]); }
       // where the words go: router above, network card below, everything else outward
       let ax = n.pos[0] >= 0 ? 'left' : 'right', dx = n.pos[0] >= 0 ? r : -r, dy = -((lines.length - 1) * 13) / 2;
       if (n.kind === 'router' || n.kind === 'hub') { ax = 'center'; dx = 0; dy = -r - 6 - (lines.length - 1) * 13; }
       if (n.kind === 'nic') { ax = 'center'; dx = 0; dy = r + 8; }
+      if (n.kind === 'internet') { ax = 'center'; dx = 0; dy = -r - 30 - (lines.length - 1) * 14; drawSpeedSpark(x, y - r - 24, 120, 16, 'center'); }
       ctx.textAlign = ax;
       lines.forEach(([t, main], i) => {
-        ctx.font = main ? `${colors.pro ? 700 : 600} 12px ${getComputedStyle(document.body).fontFamily}` : `10.5px ${getComputedStyle(document.body).fontFamily}`;
-        ctx.fillStyle = main ? rgba(dim ? colors.muted : colors.pro ? colors.head : n.col, dim ? 0.7 : 1) : rgba(colors.muted, 0.9);
-        ctx.fillText(t, x + dx, y + dy + i * 13);
+        const ff = getComputedStyle(document.body).fontFamily;
+        ctx.font = main === 'speed' ? `700 13px ${ff}` : main ? `${colors.pro ? 700 : 600} 12px ${ff}` : `10.5px ${ff}`;
+        ctx.fillStyle = main === 'speed' ? rgba(colors.head, 1) : main ? rgba(dim ? colors.muted : colors.pro ? colors.head : n.col, dim ? 0.7 : 1) : rgba(colors.muted, 0.9);
+        ctx.fillText(t, x + dx, y + dy + i * (n.kind === 'internet' ? 14 : 13));
       });
       ctx.textAlign = 'left';
     }
@@ -687,7 +711,7 @@
       if (best.net) {
         const n = best.net, sys = window.lastSys || { net: {} };
         const tipText = {
-          internet: '<b>The Internet</b><br>Everything outside your home. Traffic to and from it passes through your router.<br><span class="muted">pink = coming in · blue = going out</span>',
+          internet: `<b>The Internet</b><br>Everything outside your home. Traffic to and from it passes through your router.<br>Right now: <b>▼ ${mbps(SPEED.down)}</b> down · <b>▲ ${mbps(SPEED.up)}</b> up${SPEED.iface ? ` <span class="muted">(through ${esc(SPEED.iface)})</span>` : ''}<br><span class="muted">This is what Terminus is using, not the most your connection can do. The sparkline shows the last few minutes: pink = down, blue = up.</span>`,
           router: `<b>Your router</b> <span class="mono">${esc(n.sub)}</span><br>The gateway: the door between your home network and the internet. Try <code>ip route</code>: it's the "default via" address.`,
           nic: `<b>Network card ${esc(n.label)}</b> <span class="mono">${esc(n.sub)}</span><br>Terminus's connection to your home network.${(() => { const i = (sys.net.interfaces || []).find((x) => x.name === n.iface); return i && i.rates ? `<br>▼ ${bytes(i.rates.rxRate)}/s · ▲ ${bytes(i.rates.txRate)}/s` : ''; })()}`,
           hub: `<b>Tailscale</b> <span class="mono">${esc(n.sub)}</span><br>Your private network. Each device gets a 100.x.y.z address, and traffic travels encrypted (WireGuard) over the internet. That's the dotted line.`,

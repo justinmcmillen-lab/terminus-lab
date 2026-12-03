@@ -1,6 +1,11 @@
 'use strict';
-// Terminus in 3D: the real folder tree as a rotating constellation, with live
-// processes orbiting the folders their programs run from. Plain canvas, no libraries.
+// Terminus in 3D: the real folder tree drawn like a neural network.
+//  - folders are neurons, parent→child folders are curved axons
+//  - running processes orbit the folder their program runs from
+//  - busy processes fire signals from "/" down the path to their folder
+//  - dashed arcs link each process to its parent process (PPID)
+//  - real network traffic flies in and out as packets
+// Plain canvas, no libraries.
 (() => {
   const canvas = document.getElementById('g3');
   if (!canvas) return;
@@ -9,9 +14,10 @@
   const GOLD = Math.PI * (3 - Math.sqrt(5));
   const reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const view = { yaw: 0.6, pitch: -0.35, zoom: 1, spin: !reduceMotion, procs: true, kern: false, labels: false, depth: 3 };
+  const view = { yaw: 0.6, pitch: -0.35, zoom: 1, spin: !reduceMotion, procs: true, signals: !reduceMotion, family: true, kern: false, labels: false, depth: 3 };
   let nodes = [], byPath = new Map(), procs = [], procMap = new Map(), bursts = [], feed = [], focusPid = null, hover = null;
   let colors = {}, W = 0, H = 0, DPR = 1, projected = [];
+  let edges = [], links = [], pulses = [], dust = [];
 
   // ---------------------------------------------------------------- colours
   function readColors() {
@@ -19,22 +25,56 @@
     const v = (n) => cs.getPropertyValue(n).trim();
     colors = { accent: v('--accent'), accent2: v('--accent2'), warn: v('--warn'), bad: v('--bad'), ok: v('--ok'), ink: v('--ink'), muted: v('--muted'), line: v('--line'), head: v('--head'), pink: v('--pink'), pro: document.documentElement.dataset.theme === 'pro', cat: {} };
     for (const k of Object.keys(window.FHS_CATS)) colors.cat[k] = v('--c-' + k);
-    nodes.forEach((n) => { n.color = colors.cat[n.cat] || colors.muted; });
+    colors.signal = colors.pro ? colors.accent : colors.accent2;
+    nodes.forEach((n) => { n.color = colors.cat[n.cat] || colors.muted; n.rgb = rgb(n.color); });
     drawLegend();
   }
   new MutationObserver(readColors).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   function drawLegend() {
     document.getElementById('g3legend').innerHTML = Object.entries(window.FHS_CATS).filter(([k]) => k !== 'root')
       .map(([k, c]) => `<span><span class="sw" style="background:${colors.cat[k]}"></span>${esc(c.label)}</span>`).join('')
-      + `<span><span class="sw" style="background:${colors.accent2};border-radius:50%"></span>process</span><span><span class="sw" style="background:${colors.bad};border-radius:50%"></span>busy process</span>`;
+      + `<span><span class="sw" style="background:${colors.accent2};border-radius:50%"></span>process</span><span><span class="sw" style="background:${colors.bad};border-radius:50%"></span>busy process</span><span><span class="sw" style="background:${colors.signal};border-radius:50%;box-shadow:0 0 6px ${colors.signal}"></span>signal</span><span><span class="sw" style="background:${colors.pink};border-radius:50%"></span>packet / family link</span>`;
   }
+  const rgbCache = new Map();
+  function rgb(c) {
+    if (rgbCache.has(c)) return rgbCache.get(c);
+    let r = [128, 128, 128];
+    const m = /^#([0-9a-f]{6})$/i.exec(c || '');
+    if (m) r = [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)];
+    rgbCache.set(c, r); return r;
+  }
+  const rgba = (c, a) => { const r = Array.isArray(c) ? c : rgb(c); return `rgba(${r[0]},${r[1]},${r[2]},${Math.max(0, Math.min(1, a)).toFixed(3)})`; };
+  const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t].map(Math.round);
+
+  // Pre-drawn glow sprites: far cheaper than canvas shadowBlur.
+  const glowCache = new Map();
+  function glowSprite(c) {
+    const key = Array.isArray(c) ? c.join(',') : c;
+    let g = glowCache.get(key);
+    if (g) return g;
+    const r = Array.isArray(c) ? c : rgb(c);
+    g = document.createElement('canvas'); g.width = g.height = 64;
+    const x = g.getContext('2d'), grad = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, `rgba(${r[0]},${r[1]},${r[2]},0.85)`);
+    grad.addColorStop(0.25, `rgba(${r[0]},${r[1]},${r[2]},0.35)`);
+    grad.addColorStop(1, `rgba(${r[0]},${r[1]},${r[2]},0)`);
+    x.fillStyle = grad; x.fillRect(0, 0, 64, 64);
+    if (glowCache.size > 300) glowCache.clear();
+    glowCache.set(key, g); return g;
+  }
+  function glowAt(c, x, y, r, a) { if (r < 0.5 || a <= 0) return; ctx.globalAlpha = Math.min(1, a); ctx.drawImage(glowSprite(c), x - r, y - r, r * 2, r * 2); ctx.globalAlpha = 1; }
+
+  // ---------------------------------------------------------------- vectors
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const scl = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+  const len = (a) => Math.hypot(a[0], a[1], a[2]);
+  function norm(v) { const l = len(v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
+  function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+  function bez(a, c, b, t) { const u = 1 - t; return [u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1], u * u * a[2] + 2 * u * t * c[2] + t * t * b[2]]; }
+  function rnd(seed) { let s = seed >>> 0 || 1; return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return ((s >>> 0) % 100000) / 100000; }; }
 
   // ---------------------------------------------------------------- layout
-  // Top-level folders spread over a whole sphere; each folder's children fan out
-  // in a cone pointing away from the centre, tighter at each level.
   const RADIUS = [0, 130, 235, 315, 375, 420];
-  function norm(v) { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
-  function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
   function layout(list) {
     const kids = new Map();
     list.forEach((n) => { if (n.parent >= 0) { if (!kids.has(n.parent)) kids.set(n.parent, []); kids.get(n.parent).push(n); } });
@@ -49,6 +89,7 @@
       const n = queue.shift();
       n.pos = n.dir.map((c) => c * RADIUS[n.depth]);
       const ch = kids.get(n.id) || [];
+      n.kids = ch;
       if (!ch.length) continue;
       const d = n.dir, helper = Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
       const u = norm(cross(d, helper)), w = cross(d, u);
@@ -59,6 +100,24 @@
         queue.push(c);
       });
     }
+    list[0].kids = top;
+    // curved "axons": control point pushed outward and nudged sideways
+    edges = [];
+    for (const n of list) {
+      if (n.parent < 0) continue;
+      const p = list[n.parent], r = rnd(n.id * 9973 + 7);
+      const mid = scl(add(p.pos, n.pos), 0.5), L = len(add(n.pos, scl(p.pos, -1)));
+      const jit = [(r() - 0.5) * L * 0.35, (r() - 0.5) * L * 0.35, (r() - 0.5) * L * 0.35];
+      const c = add(add(scl(mid, p.depth === 0 ? 1.0 : 1.1), jit), p.depth === 0 ? scl(norm(cross(n.dir, [0.3, 1, 0.2])), L * 0.25) : [0, 0, 0]);
+      const e = { a: p, b: n, c, act: 0, col: colors.signal, len: L * 1.1 };
+      n.edge = e; edges.push(e);
+    }
+    // background star dust
+    const r = rnd(42);
+    dust = Array.from({ length: 220 }, () => {
+      const y = r() * 2 - 1, t = r() * Math.PI * 2, rr = Math.sqrt(1 - y * y), d = 560 + r() * 380;
+      return { pos: [Math.cos(t) * rr * d, y * d, Math.sin(t) * rr * d], tw: r() * 6.28, s: 0.5 + r() * 1.3 };
+    });
   }
   function catFor(p, parentCat) {
     const k = typeof nearestFhs === 'function' ? nearestFhs(p) : null;
@@ -71,10 +130,11 @@
     let d;
     try { d = await api('/api/tree3d?depth=' + view.depth); } catch { document.getElementById('g3stat').textContent = '· could not load the folder map'; return; }
     nodes = d.nodes;
-    nodes.forEach((n) => { n.cat = n.path === '/' ? 'root' : catFor(n.path, n.parent >= 0 ? nodes[n.parent].cat : null); n.size = 2 + Math.min(7, Math.log2(2 + n.dirs + n.files) * 0.9); });
+    nodes.forEach((n) => { n.cat = n.path === '/' ? 'root' : catFor(n.path, n.parent >= 0 ? nodes[n.parent].cat : null); n.size = 2 + Math.min(7, Math.log2(2 + n.dirs + n.files) * 0.9); n.act = 0; n.phase = Math.random() * 6.28; });
+    readColors();
     layout(nodes);
     byPath = new Map(nodes.map((n) => [n.path, n]));
-    readColors();
+    pulses = [];
     attachProcs();
     const files = nodes.reduce((a, n) => a + n.files, 0);
     document.getElementById('g3stat').textContent = `· ${nodes.length.toLocaleString()} folders, ${files.toLocaleString()} files shown`;
@@ -86,8 +146,26 @@
     while (q && !byPath.has(q)) { if (q === '/') break; q = q.replace(/\/[^/]*$/, '') || '/'; }
     return byPath.get(q) || nodes[0];
   }
-  function attachProcs() { procs.forEach((p) => { p.node = anchorNode(p.anchor); }); }
+  function attachProcs() { procs.forEach((p) => { p.node = anchorNode(p.anchor); }); buildLinks(); }
   function hash(n) { n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3); n = n ^ (n >>> 4); n = Math.imul(n, 0x27d4eb2d); return ((n ^ (n >>> 15)) >>> 0) / 4294967296; }
+  // family links: process → its parent process, when they live in different folders
+  function buildLinks() {
+    const old = new Map(links.map((l) => [l.key, l]));
+    const seen = new Map();
+    for (const p of procs) {
+      if (p.gone || p.kernel || !p.node) continue;
+      const pp = procMap.get(p.ppid);
+      if (!pp || pp.kernel || !pp.node || pp.node === p.node) continue;
+      const key = pp.node.id + '>' + p.node.id;
+      if (seen.has(key)) { seen.get(key).procs.push(p); continue; }
+      const prev = old.get(key);
+      const a = pp.node.pos, b = p.node.pos, mid = scl(add(a, b), 0.5);
+      const out = len(mid) < 20 ? norm(cross(add(b, [0.1, 0.2, 0.3]), [0, 1, 0.1])) : norm(mid);
+      const c = scl(out, Math.max(len(a), len(b)) * 1.35 + 60);
+      seen.set(key, prev ? Object.assign(prev, { procs: [p], parent: pp }) : { key, a: pp.node, b: p.node, c, act: 0, col: colors.pink, procs: [p], parent: pp, len: len(add(b, scl(a, -1))) * 1.6 + 80 });
+    }
+    links = [...seen.values()];
+  }
   function log(cls, text) { feed.unshift({ cls, text, t: Date.now() }); feed = feed.slice(0, 12); renderFeed(); }
   function renderFeed() { document.getElementById('g3feed').innerHTML = feed.map((f) => `<div class="${f.cls}">${new Date(f.t).toLocaleTimeString([], { hour12: false })} ${esc(f.text)}</div>`).join('') || '<div class="muted">watching…</div>'; }
   let firstLoad = true;
@@ -103,7 +181,11 @@
           const np = { ...p, phase: hash(p.pid) * Math.PI * 2, tilt: hash(p.pid * 7 + 1) * Math.PI, born: firstLoad ? 0 : performance.now(), gone: 0 };
           np.node = nodes.length ? anchorNode(p.anchor) : null;
           procMap.set(p.pid, np);
-          if (!firstLoad && !p.kernel && np.node) { bursts.push({ node: np.node, t: performance.now(), color: colors.ok }); log('new', `+ ${p.name} (pid ${p.pid}) → ${np.node.path}`); }
+          if (!firstLoad && !p.kernel && np.node) {
+            bursts.push({ node: np.node, t: performance.now(), color: colors.ok });
+            firePath(np.node, colors.ok, 2.2, 1.8);                     // a new process lights its whole path
+            log('new', `+ ${p.name} (pid ${p.pid}) → ${np.node.path}`);
+          }
         }
       }
       for (const [pid, p] of procMap) if (!seen.has(pid)) {
@@ -112,13 +194,97 @@
       }
       procs = [...procMap.values()];
       firstLoad = false;
+      buildLinks();
       renderTop();
     } catch {}
   }
   function renderTop() {
     const top = procs.filter((p) => !p.gone).sort((a, b) => b.cpu - a.cpu || b.rss - a.rss).slice(0, 7);
     document.getElementById('g3top').innerHTML = top.map((p) => `<div class="g3p${focusPid === p.pid ? ' on' : ''}" data-pid="${p.pid}"><span class="n">${esc(p.name)}</span><span class="c" style="color:${p.cpu > 20 ? colors.bad : p.cpu > 2 ? colors.warn : colors.ink}">${p.cpu.toFixed(1)}%</span><span class="a">${esc(p.node ? p.node.path : p.anchor)} · ${bytes(p.rss)}</span></div>`).join('');
-    document.querySelectorAll('#g3top .g3p').forEach((el) => el.addEventListener('click', () => { const pid = +el.dataset.pid; focusPid = focusPid === pid ? null : pid; renderTop(); }));
+    document.querySelectorAll('#g3top .g3p').forEach((el) => el.addEventListener('click', () => {
+      const pid = +el.dataset.pid; focusPid = focusPid === pid ? null : pid; renderTop();
+      const p = procMap.get(pid); if (focusPid && p && p.node) firePath(p.node, procColor(p), 2, 1.6);
+    }));
+  }
+  const procColor = (p) => (p.cpu > 20 ? colors.bad : p.cpu > 2 ? colors.warn : p.kernel ? colors.muted : colors.accent2);
+
+  // ---------------------------------------------------------------- signals
+  // A pulse rides a list of curved segments; the wire it is on lights up behind it.
+  const MAX_PULSES = 450;
+  function seg(w, rev) { return rev ? { A: w.b.pos, C: w.c, B: w.a.pos, w, to: w.a, len: w.len } : { A: w.a.pos, C: w.c, B: w.b.pos, w, to: w.b, len: w.len }; }
+  function pathDown(node) { const s = []; for (let n = node; n && n.edge; n = n.edge.a) s.unshift(seg(n.edge, false)); return s; }
+  function pathUp(node) { return pathDown(node).reverse().map((x) => seg(x.w, true)); }
+  function firePath(node, col, size = 1.4, speed = 1) {
+    if (!view.signals || pulses.length > MAX_PULSES || !node) return;
+    const segs = pathDown(node);
+    if (segs.length) pulses.push({ segs, i: 0, t: 0, col, rgbc: rgb(col), size, speed: 260 * speed, trail: [] });
+  }
+  function fireLink(l, col) {
+    if (!view.signals || pulses.length > MAX_PULSES) return;
+    pulses.push({ segs: [{ A: l.a.pos, C: l.c, B: l.b.pos, w: l, to: l.b, len: l.len }], i: 0, t: 0, col, rgbc: rgb(col), size: 1.3, speed: 300, trail: [] });
+  }
+  function firePacket(inbound) {
+    if (!view.signals || pulses.length > MAX_PULSES) return;
+    const d = dust[(Math.random() * dust.length) | 0];
+    if (!d) return;
+    const far = scl(norm(d.pos), 640), c = add(scl(far, 0.45), [(Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120]);
+    const s = inbound ? { A: far, C: c, B: [0, 0, 0], w: null, to: nodes[0], len: 700 } : { A: [0, 0, 0], C: c, B: far, w: null, to: null, len: 700 };
+    pulses.push({ segs: [s], i: 0, t: 0, col: colors.pink, rgbc: rgb(colors.pink), size: 1.2, speed: 520, trail: [], packet: true });
+  }
+  function randomLeaf() {
+    let n = nodes[0];
+    for (let k = 0; k < 6 && n.kids && n.kids.length; k++) { if (k > 0 && Math.random() < 0.25) break; n = n.kids[(Math.random() * n.kids.length) | 0]; }
+    return n;
+  }
+  const netAcc = { rx: 0, tx: 0 };
+  function spawn(dt) {
+    if (!view.signals || !nodes.length) return;
+    const sys = window.lastSys;
+    const cpuTotal = sys ? sys.cpu.usage.total : 5;
+    // ambient "thoughts": random paths, faster when the machine is busier
+    if (Math.random() < (0.8 + cpuTotal * 0.12) * dt) {
+      const leaf = randomLeaf();
+      if (Math.random() < 0.5) firePath(leaf, colors.signal, 1, 0.9);
+      else { const segs = pathUp(leaf); if (segs.length) pulses.push({ segs, i: 0, t: 0, col: colors.signal, rgbc: rgb(colors.signal), size: 1, speed: 230, trail: [] }); }
+    }
+    // processes: signals proportional to CPU
+    if (view.procs) for (const p of procs) {
+      if (p.gone || !p.node || (p.kernel && !view.kern) || p.cpu < 0.2) continue;
+      if (Math.random() < Math.min(4, 0.08 + p.cpu * 0.09) * dt) firePath(p.node, procColor(p), 1.1 + Math.min(1.4, p.cpu / 25), 1 + Math.min(1.5, p.cpu / 30));
+    }
+    // family links fire now and then, more often when the child is busy
+    if (view.family && view.procs) for (const l of links) {
+      const busy = l.procs.reduce((a, p) => a + p.cpu, 0);
+      if (Math.random() < (0.03 + busy * 0.02) * dt) fireLink(l, colors.pink);
+    }
+    // network: packets in and out, log-scaled so idle is calm and busy is busy
+    if (sys && sys.net.gateway) {
+      const gi = sys.net.interfaces.find((i) => i.name === sys.net.gateway.iface);
+      if (gi && gi.rates) {
+        netAcc.rx += Math.min(8, Math.log10(1 + gi.rates.rxRate / 500) * 1.6) * dt;
+        netAcc.tx += Math.min(8, Math.log10(1 + gi.rates.txRate / 500) * 1.6) * dt;
+        while (netAcc.rx >= 1) { firePacket(true); netAcc.rx -= 1; }
+        while (netAcc.tx >= 1) { firePacket(false); netAcc.tx -= 1; }
+      }
+    }
+  }
+  function advance(dt) {
+    for (const p of pulses) {
+      const s = p.segs[p.i];
+      p.t += (p.speed * dt) / Math.max(30, s.len);
+      if (s.w) { s.w.act = Math.min(1.4, s.w.act + dt * 6); s.w.col = p.col; }
+      if (p.t >= 1) {
+        if (s.to) { s.to.act = Math.min(1.5, (s.to.act || 0) + 0.9); s.to.fireCol = p.rgbc; }
+        p.i++; p.t = 0;
+        if (p.i >= p.segs.length) p.dead = true;
+      }
+    }
+    pulses = pulses.filter((p) => !p.dead);
+    const decay = Math.exp(-dt * 2.2);
+    for (const e of edges) e.act *= decay;
+    for (const l of links) l.act *= decay;
+    const nd = Math.exp(-dt * 3);
+    for (const n of nodes) n.act *= nd;
   }
 
   // ---------------------------------------------------------------- rendering
@@ -128,67 +294,122 @@
     canvas.width = W * DPR; canvas.height = H * DPR;
   }
   new ResizeObserver(resize).observe(stage);
-  function project(p, cy, sy, cp, sp, scale) {
+  let cam;
+  function project(p) {
+    const { cy, sy, cp, sp, scale } = cam;
     const x1 = p[0] * cy - p[2] * sy, z1 = p[0] * sy + p[2] * cy;
     const y2 = p[1] * cp - z1 * sp, z2 = p[1] * sp + z1 * cp;
-    const dist = 900, k = (dist / (dist + z2)) * scale;
+    const dist = 900, k = (dist / Math.max(80, dist + z2)) * scale;
     return [W / 2 + x1 * k, H / 2 + y2 * k, z2, k];
   }
-  function alpha(hex, a) {
-    if (!hex) return `rgba(128,128,128,${a})`;
-    if (hex.startsWith('#') && hex.length === 7) return `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
-    return hex;
+  const nearF = (z) => Math.max(0.18, Math.min(1, (700 - z) / 900));
+  function drawCurve(A, C, B) {
+    const a = project(A), c = project(C), b = project(B);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.quadraticCurveTo(c[0], c[1], b[0], b[1]);
+    return (a[2] + b[2]) / 2;
   }
+
   let last = performance.now();
   function frame(now) {
     requestAnimationFrame(frame);
     const visible = !document.hidden && document.getElementById('tab-dash').classList.contains('active');
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
     if (!visible || !nodes.length || !W) return;
-    if (view.spin && !drag.on) view.yaw += dt * 0.12;
-    const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw), cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-    const scale = Math.min(W * 0.75, H) / 640 * view.zoom;
+    if (view.spin && !drag.on) view.yaw += dt * 0.1;
+    cam = { cy: Math.cos(view.yaw), sy: Math.sin(view.yaw), cp: Math.cos(view.pitch), sp: Math.sin(view.pitch), scale: Math.min(W * 0.75, H) / 640 * view.zoom };
+    spawn(dt); advance(dt);
+
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(0, 0, W, H);
     const glow = !colors.pro;
+    const signalRGB = rgb(colors.signal), white = colors.pro ? [20, 30, 50] : [255, 255, 255];
 
-    for (const n of nodes) n.p = project(n.pos, cy, sy, cp, sp, scale);
-    // links: faint, fade with depth and distance
-    ctx.lineWidth = 1;
-    for (const n of nodes) {
-      if (n.parent < 0) continue;
-      const a = n.p, b = nodes[n.parent].p;
-      const depthFade = Math.max(0.15, Math.min(1, (900 - (a[2] + b[2]) / 2) / 900));
-      ctx.strokeStyle = alpha(n.color, (colors.pro ? 0.35 : 0.3) * depthFade * (n.depth === 1 ? 1.4 : 1));
-      ctx.beginPath(); ctx.moveTo(b[0], b[1]); ctx.lineTo(a[0], a[1]); ctx.stroke();
+    // star dust (twinkles, rotates with the scene for depth)
+    for (const d of dust) {
+      const [x, y, z, k] = project(d.pos);
+      const a = (0.25 + 0.25 * Math.sin(now / 900 + d.tw)) * nearF(z - 400);
+      ctx.fillStyle = rgba(colors.pro ? [120, 140, 170] : signalRGB, a);
+      ctx.fillRect(x, y, d.s * k * 1.4, d.s * k * 1.4);
     }
-    // folders, far to near
+
+    if (glow) ctx.globalCompositeOperation = 'lighter';
+    for (const n of nodes) n.p = project(n.pos);
+
+    // axons: dim at rest, bright and thick while a signal passes
+    for (const e of edges) {
+      const act = Math.min(1, e.act);
+      const z = drawCurve(e.a.pos, e.c, e.b.pos);
+      const near = nearF(z);
+      const base = (colors.pro ? 0.22 : 0.16) * near * (e.a.depth === 0 ? 1.5 : 1);
+      if (act > 0.03) {
+        const c = mix(e.b.rgb, rgb(e.col), 0.7);
+        if (glow) { ctx.strokeStyle = rgba(c, act * 0.25 * near); ctx.lineWidth = 3 + act * 6; ctx.stroke(); }
+        ctx.strokeStyle = rgba(c, base + act * 0.85 * near);
+        ctx.lineWidth = 1 + act * 1.8;
+      } else { ctx.strokeStyle = rgba(e.b.rgb, base); ctx.lineWidth = 1; }
+      ctx.stroke();
+    }
+    // family links between processes (dashed arcs out in space)
+    if (view.family && view.procs) {
+      ctx.setLineDash([3, 6]);
+      ctx.lineDashOffset = -now / 60;
+      for (const l of links) {
+        const act = Math.min(1, l.act);
+        const z = drawCurve(l.a.pos, l.c, l.b.pos);
+        const dim = focusPid && !l.procs.some((p) => p.pid === focusPid) && l.parent.pid !== focusPid ? 0.3 : 1;
+        ctx.strokeStyle = rgba(colors.pink, (0.1 + act * 0.7) * nearF(z) * dim);
+        ctx.lineWidth = 1 + act * 1.5;
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    ctx.lineWidth = 1;
+
+    // neurons (folders), far to near; they swell and flash when a signal arrives
     projected = [];
     const order = nodes.slice().sort((a, b) => b.p[2] - a.p[2]);
     for (const n of order) {
       const [x, y, z, k] = n.p;
-      const r = Math.max(1, n.size * k * (n.depth === 0 ? 2.2 : 1));
-      const near = Math.max(0.25, Math.min(1, (700 - z) / 900));
-      ctx.fillStyle = alpha(n.color, near);
-      if (glow && n.depth <= 1) { ctx.shadowColor = n.color; ctx.shadowBlur = 10; }
+      const act = Math.min(1.2, n.act);
+      const breathe = 1 + 0.06 * Math.sin(now / 1300 + n.phase);
+      const r = Math.max(1, n.size * k * (n.depth === 0 ? 2.2 : 1) * breathe * (1 + act * 0.7));
+      const near = nearF(z);
+      const col = act > 0.05 && n.fireCol ? mix(n.rgb, mix(n.fireCol, white, 0.35), Math.min(1, act)) : n.rgb;
+      if (glow && (n.depth <= 1 || act > 0.15)) glowAt(act > 0.15 ? col : n.rgb, x, y, r * (3 + act * 3), (n.depth <= 1 ? 0.5 : 0) + act * 0.7);
+      else if (!glow && act > 0.2) glowAt(col, x, y, r * (2.5 + act * 2), act * 0.5);
+      ctx.fillStyle = rgba(col, Math.min(1, near + act * 0.5));
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-      ctx.shadowBlur = 0;
-      if (n.locked) { ctx.strokeStyle = alpha(colors.warn, near); ctx.beginPath(); ctx.arc(x, y, r + 2, 0, Math.PI * 2); ctx.stroke(); }
+      if (n.depth === 0) { // the core: a slow halo
+        const h = 1 + 0.15 * Math.sin(now / 700);
+        ctx.strokeStyle = rgba(signalRGB, 0.25 + act * 0.4); ctx.beginPath(); ctx.arc(x, y, r * 2.2 * h, 0, Math.PI * 2); ctx.stroke();
+      }
+      if (n.locked) { ctx.strokeStyle = rgba(colors.warn, near); ctx.beginPath(); ctx.arc(x, y, r + 2, 0, Math.PI * 2); ctx.stroke(); }
       if (hover && hover.node === n) { ctx.strokeStyle = colors.head; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 4, 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1; }
       projected.push({ x, y, r: Math.max(r, 5), z, node: n });
     }
-    // labels
-    ctx.font = `${colors.pro ? 600 : 500} 11px ${getComputedStyle(document.body).fontFamily}`;
-    ctx.textBaseline = 'middle';
-    for (const n of order) {
-      const show = n.depth === 0 || n.depth === 1 || (view.labels && n.depth === 2 && n.p[2] < 0) || (hover && hover.node === n);
-      if (!show) continue;
-      const [x, y, z] = n.p;
-      const near = Math.max(0.3, Math.min(1, (700 - z) / 900));
-      ctx.fillStyle = alpha(colors.pro ? colors.head : n.color, near);
-      ctx.fillText(n.depth === 0 ? '/' : n.depth === 1 ? n.path : n.name, x + n.size * n.p[3] + 5, y);
+
+    // signals: bright head with a fading tail
+    for (const p of pulses) {
+      const s = p.segs[p.i];
+      const pos = project(bez(s.A, s.C, s.B, p.t));
+      if (p.lastSeg !== p.i) { p.trail = []; p.lastSeg = p.i; }
+      p.trail.push(pos); if (p.trail.length > (p.packet ? 7 : 10)) p.trail.shift();
+      const near = nearF(pos[2]);
+      for (let i = 0; i < p.trail.length - 1; i++) {
+        const a = p.trail[i], b = p.trail[i + 1];
+        ctx.strokeStyle = rgba(p.rgbc, (i / p.trail.length) * 0.8 * near);
+        ctx.lineWidth = p.size * 1.6 * pos[3] * (i / p.trail.length) + 0.5;
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      }
+      const pr = Math.max(1.3, p.size * 2.1 * pos[3]);
+      glowAt(p.rgbc, pos[0], pos[1], pr * 5, near * (glow ? 0.9 : 0.5));
+      ctx.fillStyle = rgba(mix(p.rgbc, white, 0.45), near);
+      ctx.beginPath(); ctx.arc(pos[0], pos[1], pr, 0, Math.PI * 2); ctx.fill();
     }
-    // processes
+    ctx.lineWidth = 1;
+
+    // processes orbiting their folders
     if (view.procs) {
       for (const p of procs) {
         if (!p.node || (p.kernel && !view.kern && p.cpu < 0.5)) continue;
@@ -197,31 +418,51 @@
         const speed = 0.4 + Math.min(3, p.cpu / 10) + hash(p.pid) * 0.3;
         const a = now / 1000 * speed + p.phase;
         const ox = Math.cos(a) * orbit, oy = Math.sin(a) * orbit * Math.cos(p.tilt), oz = Math.sin(a) * orbit * Math.sin(p.tilt);
-        const [x, y, z, k] = project([n.pos[0] + ox, n.pos[1] + oy, n.pos[2] + oz], cy, sy, cp, sp, scale);
-        const col = p.cpu > 20 ? colors.bad : p.cpu > 2 ? colors.warn : p.kernel ? colors.muted : colors.accent2;
+        const [x, y, z, k] = project([n.pos[0] + ox, n.pos[1] + oy, n.pos[2] + oz]);
+        const col = procColor(p);
         const pulse = 1 + 0.25 * Math.sin(now / 200 + p.phase) * Math.min(1, p.cpu / 5);
         let r = (1.4 + Math.sqrt(p.cpu) * 0.9) * k * pulse;
         let al = 0.85;
         if (p.born) { const age = (now - p.born) / 800; if (age < 1) r *= 1 + (1 - age) * 2; }
         if (p.gone) al *= Math.max(0, 1 - (now - p.gone) / 1500);
         if (focusPid && focusPid !== p.pid) al *= 0.25;
-        ctx.fillStyle = alpha(col, al);
-        if (glow || p.cpu > 2) { ctx.shadowColor = col; ctx.shadowBlur = 6 + Math.min(14, p.cpu); }
+        if (glow || p.cpu > 2) glowAt(col, x, y, Math.max(1.2, r) * (3 + Math.min(3, p.cpu / 8)), al * 0.8);
+        ctx.fillStyle = rgba(col, al);
         ctx.beginPath(); ctx.arc(x, y, Math.max(1.2, r), 0, Math.PI * 2); ctx.fill();
-        ctx.shadowBlur = 0;
-        if (focusPid === p.pid || (hover && hover.proc === p)) {
-          ctx.strokeStyle = col; ctx.beginPath(); ctx.arc(x, y, r + 5, 0, Math.PI * 2); ctx.stroke();
-          ctx.fillStyle = colors.head; ctx.fillText(`${p.name} ${p.cpu.toFixed(1)}%`, x + r + 8, y);
-        } else if (p.cpu >= 5) { ctx.fillStyle = alpha(col, 0.9); ctx.fillText(p.name, x + r + 4, y); }
-        projected.push({ x, y, r: Math.max(r, 4), z: z - 1, proc: p });
+        projected.push({ x, y, r: Math.max(r, 4), z: z - 1, proc: p, lx: x + r, ly: y, col });
       }
     }
-    // bursts for new processes
+
+    // ripples for new processes
     bursts = bursts.filter((b) => now - b.t < 1400);
     for (const b of bursts) {
       const t = (now - b.t) / 1400, [x, y, , k] = b.node.p;
-      ctx.strokeStyle = alpha(b.color, 1 - t); ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(x, y, (6 + t * 40) * k, 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1;
+      ctx.strokeStyle = rgba(b.color, 1 - t); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, (6 + t * 40) * k, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, (6 + t * 22) * k, 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1;
+    }
+
+    // labels last, on top, normal blending
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.font = `${colors.pro ? 600 : 500} 11px ${getComputedStyle(document.body).fontFamily}`;
+    ctx.textBaseline = 'middle';
+    for (const n of order) {
+      const hov = hover && hover.node === n;
+      const always = n.depth <= 1 || hov || (view.labels && n.depth === 2 && n.p[2] < 0);
+      const flash = !always && n.act > 0.6 && n.depth === 2;           // deeper folders name themselves briefly as they fire
+      if (!always && !flash) continue;
+      const [x, y, z] = n.p;
+      const a = Math.max(0.3, nearF(z)) * (flash ? Math.min(1, (n.act - 0.6) * 2.5) : 1);
+      ctx.fillStyle = rgba(colors.pro ? colors.head : n.color, a);
+      ctx.fillText(n.depth === 0 ? '/' : n.depth === 1 ? n.path : n.name, x + n.size * n.p[3] + 5, y);
+    }
+    for (const h of projected) {
+      if (!h.proc) continue;
+      const p = h.proc;
+      if (focusPid === p.pid || (hover && hover.proc === p)) {
+        ctx.strokeStyle = h.col; ctx.beginPath(); ctx.arc(h.x, h.y, h.r + 5, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = colors.head; ctx.fillText(`${p.name} ${p.cpu.toFixed(1)}%`, h.lx + 8, h.ly);
+      } else if (p.cpu >= 5) { ctx.fillStyle = rgba(h.col, 0.9); ctx.fillText(p.name, h.lx + 4, h.ly); }
     }
   }
   requestAnimationFrame(frame);
@@ -237,9 +478,9 @@
       view.yaw += dx * 0.006; view.pitch = Math.max(-1.45, Math.min(1.45, view.pitch + dy * 0.006));
       drag.x = e.clientX; drag.y = e.clientY;
     }
-    // hit test: nearest thing under the pointer, preferring the front-most
     let best = null, bd = 1e9;
     for (const h of projected) { const d = Math.hypot(h.x - mx, h.y - my); if (d < h.r + 4 && (d < bd - 2 || (Math.abs(d - bd) <= 2 && h.z < best.z))) { best = h; bd = d; } }
+    if (best && best.node && (!hover || hover.node !== best.node) && !drag.on) firePath(best.node, colors.signal, 1.6, 2.2); // hovering a folder sends a signal to it
     hover = best;
     if (best) {
       tip.style.display = 'block';
@@ -248,8 +489,8 @@
         const n = best.node, k = window.FHS[n.path];
         tip.innerHTML = `<b class="mono">${esc(n.path)}</b><br>${n.dirs} folders · ${n.files} files${n.more ? ` <span class="muted">(${n.more} subfolders not drawn)</span>` : ''}${n.locked ? '<br><span style="color:var(--warn)">🔒 not readable by the dashboard user</span>' : ''}${k ? `<br><span class="muted">${esc(k.title)}</span>` : ''}<br><span class="muted">click to open in File system</span>`;
       } else {
-        const p = best.proc;
-        tip.innerHTML = `<b>${esc(p.name)}</b> <span class="muted">pid ${p.pid} · ${esc(p.user)}</span><br>CPU ${p.cpu.toFixed(1)}% · RAM ${bytes(p.rss)}<br><span class="mono muted" style="font-size:11px">${esc(p.args)}</span><br><span class="muted">orbiting ${esc(p.node.path)}</span>`;
+        const p = best.proc, pp = procMap.get(p.ppid);
+        tip.innerHTML = `<b>${esc(p.name)}</b> <span class="muted">pid ${p.pid} · ${esc(p.user)}</span><br>CPU ${p.cpu.toFixed(1)}% · RAM ${bytes(p.rss)}<br><span class="mono muted" style="font-size:11px">${esc(p.args)}</span><br><span class="muted">orbiting ${esc(p.node.path)}${pp ? ` · started by ${esc(pp.name)} (pid ${pp.pid})` : ''}</span>`;
       }
       stage.style.cursor = 'pointer';
     } else { tip.style.display = 'none'; stage.style.cursor = ''; }
@@ -259,17 +500,24 @@
     const wasClick = drag.moved < 5; drag.on = false;
     if (!wasClick || !hover) return;
     if (hover.node && typeof showTab === 'function') { showTab('files'); openDir(hover.node.path); }
-    else if (hover.proc) { focusPid = focusPid === hover.proc.pid ? null : hover.proc.pid; renderTop(); }
+    else if (hover.proc) {
+      const p = hover.proc;
+      focusPid = focusPid === p.pid ? null : p.pid; renderTop();
+      if (focusPid) { firePath(p.node, procColor(p), 2, 1.6); links.filter((l) => l.procs.includes(p)).forEach((l) => fireLink(l, colors.pink)); }
+    }
   });
   stage.addEventListener('pointerleave', () => { hover = null; tip.style.display = 'none'; });
   stage.addEventListener('wheel', (e) => { e.preventDefault(); view.zoom = Math.max(0.4, Math.min(5, view.zoom * Math.exp(-e.deltaY * 0.0012))); }, { passive: false });
 
   function toggle(id, key, after) {
     const b = document.getElementById(id);
+    if (!b) return;
     b.classList.toggle('on', view[key]);
     b.addEventListener('click', () => { view[key] = !view[key]; b.classList.toggle('on', view[key]); if (after) after(); });
   }
   toggle('g3spin', 'spin'); toggle('g3procs', 'procs'); toggle('g3kern', 'kern'); toggle('g3labels', 'labels');
+  toggle('g3signals', 'signals', () => { if (!view.signals) pulses = []; });
+  toggle('g3family', 'family');
   document.getElementById('g3reset').addEventListener('click', () => { view.yaw = 0.6; view.pitch = -0.35; view.zoom = 1; focusPid = null; renderTop(); });
   const depthSel = document.getElementById('g3depth');
   depthSel.value = String(store.get('g3depth', 3)); view.depth = +depthSel.value;

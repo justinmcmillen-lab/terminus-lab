@@ -32,6 +32,8 @@
         <span class="g3ctl">
           <button id="g3spin" class="on" title="Pause or resume rotation">⟳ spin</button>
           <button id="g3procs" class="on" title="Show running processes">◉ processes</button>
+          <button id="g3signals" class="on" title="Neural signals: pulses along folder paths, process family links, network packets">⚡ signals</button>
+          <button id="g3family" class="on" title="Links between each process and the process that started it">⤳ family</button>
           <button id="g3kern" title="Also show kernel threads (the [bracketed] ones in ps)">kernel threads</button>
           <button id="g3labels" title="More folder labels">labels</button>
           <select id="g3depth" title="How many folder levels deep"><option value="2">2 levels</option><option value="3" selected>3 levels</option><option value="4">4 levels</option></select>
@@ -48,7 +50,7 @@
           <div id="g3legend" class="g3legend"></div>
         </aside>
       </div>
-      <p class="src">Every dot is a real folder on Terminus, coloured by what it's for. Every small orbiting light is a running process, placed beside the folder its program runs from. Bigger and brighter means more CPU. A ring flashes when a new process starts. Sources: <code>/</code> walked with <code>readdir</code>, processes from <code>ps -eo pid,user,pcpu,args</code>.</p>
+      <p class="src">Every dot is a real folder on Terminus, coloured by what it's for. Every small orbiting light is a running process, beside the folder its program runs from. Like neurons firing, busy processes send signals from <code>/</code> down the path to their folder, and the pathways light up as signals pass. More CPU means more signals. Dashed arcs link each process to the process that started it (its parent, PPID). Pink packets fly in and out with real network traffic. Faint sparks fire faster when the whole CPU is busier. Sources: <code>/</code> walked with <code>readdir</code>, processes from <code>ps -eo pid,user,pcpu,args</code>.</p>
     </div>
     <div class="tiles" id="tiles" style="margin-top:14px"></div>
     <div class="grid">

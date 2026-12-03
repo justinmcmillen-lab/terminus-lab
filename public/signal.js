@@ -113,7 +113,67 @@ function layout() {
     n.edge = { a: p, b: n, cx: Math.cos(n.ang) * rm, cy: Math.sin(n.ang) * rm, act: 0, col: null };
     edges.push(n.edge);
   }
-  dust = Array.from({ length: 240 }, () => { const t = Math.random() * 6.28, d = 200 + Math.random() * 1100; return { x: Math.cos(t) * d, y: Math.sin(t) * d, tw: Math.random() * 6.28, s: 0.5 + Math.random() * 1.2 }; });
+  dust = []; NET.key = '';
+}
+// ---- the network around Terminus: Internet ─ router ─ network card ─ "/" ─ Tailscale ─ devices
+const NET = { nodes: [], wires: [], key: '', byId: new Map(), acc: new Map(), prev: new Map(), projected: [] };
+function buildNet() {
+  const sys = G.sys; if (!sys || !G.tree.length) return;
+  const ts = sys.net.tailscale || {}, gw = sys.net.gateway;
+  const nics = sys.net.interfaces.filter((i) => !/^(lo|veth|docker|br-|tailscale|virbr|wg)/.test(i.name) && i.addrs.some((a) => a.family === 'IPv4'));
+  const peers = ts.available ? ts.peers.slice().sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name)).slice(0, 16) : [];
+  const key = [gw && gw.ip, nics.map((i) => i.name).join(), ts.available, peers.map((p) => p.name).join()].join('|');
+  if (key === NET.key) { for (const p of peers) { const n = NET.byId.get('peer:' + p.name); if (n) { n.peer = p; n.online = p.online; } } return; }
+  NET.key = key; NET.nodes = []; NET.wires = [];
+  const node = (id, kind, label, sub, x, y, col) => { const o = NET.byId.get(id); const n = { id, kind, label, sub, x, y, col, size: kind === 'internet' ? 9 : kind === 'nic' ? 5 : 6.5, act: o ? o.act : 0, target: o ? o.target : 0, online: true }; NET.byId.set(id, n); NET.nodes.push(n); return n; };
+  const wire = (a, b, bend, kind) => { const L = Math.hypot(b.x - a.x, b.y - a.y) || 1; const w = { a, b, cx: (a.x + b.x) / 2 - (b.y - a.y) / L * L * bend, cy: (a.y + b.y) / 2 + (b.x - a.x) / L * L * bend, act: 0, col: null, len: L, kind: kind || 'wire' }; NET.wires.push(w); return w; };
+  const root = G.tree[0];
+  const inet = node('internet', 'internet', 'Internet', '', 730, -90, colors.pink);
+  const router = node('router', 'router', 'Router', gw ? gw.ip : 'no gateway', 600, 0, colors.warn);
+  wire(router, inet, 0.15);
+  nics.forEach((i, k) => { const v4 = i.addrs.find((a) => a.family === 'IPv4'); const n = node('nic:' + i.name, 'nic', i.name, v4 ? v4.cidr : '', 470, (k - (nics.length - 1) / 2) * 60, colors.accent2); n.iface = i.name; wire(root, n, 0.12); wire(n, router, 0.1); });
+  if (ts.available) {
+    const hub = node('tailscale', 'hub', 'Tailscale', (ts.self && ts.self.ip) || '', -470, 0, colors.cat.virt || colors.accent2);
+    wire(root, hub, -0.12);
+    const ride = wire(hub, inet, 0, 'overlay'); ride.cx = 0; ride.cy = -700;
+    const m = peers.length, spread = Math.min(0.32, 2.4 / Math.max(1, m));
+    peers.forEach((p, k) => { const a = (k - (m - 1) / 2) * spread; const n = node('peer:' + p.name, 'peer', p.name, p.ip, -Math.cos(a) * 590, Math.sin(a) * 590, colors.cat.virt || colors.accent2); n.peer = p; n.online = p.online; wire(hub, n, 0.08); });
+  }
+}
+function netRoute(chain, col, speed = 1.3) {
+  const segs = [];
+  for (let i = 0; i < chain.length - 1; i++) {
+    const a = chain[i], b = chain[i + 1]; if (!a || !b) return;
+    const w = NET.wires.find((x) => (x.a === a && x.b === b) || (x.a === b && x.b === a)); if (!w) return;
+    segs.push({ e: w, rev: w.a !== a });
+  }
+  if (segs.length && pulses.length < 300) pulses.push({ segs, i: 0, t: 0, col, speed });
+}
+function netSpawn(dt) {
+  const sys = G.sys; if (!sys) return;
+  buildNet();
+  const root = G.tree[0], inet = NET.byId.get('internet'), router = NET.byId.get('router');
+  const nic = sys.net.gateway && NET.byId.get('nic:' + sys.net.gateway.iface);
+  const bump = (k, rate, extra = 0) => { const v = (NET.acc.get(k) || 0) + (Math.min(5, Math.log10(1 + rate / 400) * 1.3) + extra) * dt * 0.35; NET.acc.set(k, v); return v; };
+  const gi = nic && sys.net.interfaces.find((i) => i.name === nic.iface);
+  const boost = fx.packetBoost > 0 ? 6 : 0;                 // after `ip` or `ss`, show more traffic
+  if (gi && gi.rates) {
+    if (bump('rx', gi.rates.rxRate, boost) >= 1) { NET.acc.set('rx', 0); netRoute([inet, router, nic, root], colors.pink); }
+    if (bump('tx', gi.rates.txRate, boost / 2) >= 1) { NET.acc.set('tx', 0); netRoute([root, nic, router, inet], colors.accent2); }
+  }
+  const hub = NET.byId.get('tailscale'), ts = sys.net.tailscale;
+  if (hub && ts && ts.available) {
+    const now = Date.now(), col = colors.cat.virt || colors.accent2;
+    for (const p of ts.peers) {
+      const n = NET.byId.get('peer:' + p.name); if (!n) continue;
+      const pr = NET.prev.get(p.name);
+      if (!pr || pr.rx !== p.rx || pr.tx !== p.tx) { if (pr) { const sec = Math.max(1, (now - pr.t) / 1000); n.rxRate = Math.max(0, (p.rx - pr.rx) / sec); n.txRate = Math.max(0, (p.tx - pr.tx) / sec); } NET.prev.set(p.name, { rx: p.rx, tx: p.tx, t: now }); }
+      else if (now - pr.t > 12000) { n.rxRate = 0; n.txRate = 0; }
+      if (n.rxRate && bump('prx:' + p.name, n.rxRate) >= 1) { NET.acc.set('prx:' + p.name, 0); netRoute([n, hub, root], col); }
+      if (n.txRate && bump('ptx:' + p.name, n.txRate) >= 1) { NET.acc.set('ptx:' + p.name, 0); netRoute([root, hub, n], col); }
+      if (p.online && Math.random() < 0.06 * dt) netRoute([hub, n], col, 1);
+    }
+  }
 }
 function catFor(p, parentCat) { const k = nearestFhs(p); if (k && k.key !== '/') return k.cat; return parentCat && parentCat !== 'root' ? parentCat : 'tmp'; }
 async function loadTree() {
@@ -158,24 +218,22 @@ function frame(now) {
 
   // gentle ambient sparks so the network feels alive
   if (Math.random() < 0.35 * dt && G.tree.length > 1) { const n = G.tree[1 + ((Math.random() * (G.tree.length - 1)) | 0)]; signal('/', n.path, colors.accent2, 0.5); }
-  // packets with real network traffic (and lots after `ss` or `ip`)
-  const gw = G.sys && G.sys.net.gateway && G.sys.net.interfaces.find((i) => i.name === G.sys.net.gateway.iface);
-  const rx = gw && gw.rates ? gw.rates.rxRate : 0;
-  if (Math.random() < (Math.min(2, Math.log10(1 + rx / 500) * 0.4) + (fx.packetBoost > 0 ? 4 : 0)) * dt) {
-    const t = Math.random() * 6.28; blooms.push({ packet: true, a: [Math.cos(t) * 900, Math.sin(t) * 900], t: now, col: colors.pink });
-  }
+  // packets travel the real links: internet ⇄ router ⇄ Terminus, and Terminus ⇄ each Tailscale device
+  netSpawn(dt);
 
   // advance pulses
   for (const p of pulses) {
     const s = p.segs[p.i];
-    p.t += dt * p.speed * (140 / Math.max(60, R2[s.e.b.depth] - R2[s.e.a.depth] + 40));
+    p.t += dt * p.speed * (140 / Math.max(60, s.e.len ? s.e.len * 0.8 : R2[s.e.b.depth] - R2[s.e.a.depth] + 40));
     s.e.act = Math.min(0.9, s.e.act + dt * 3); s.e.col = p.col;
     if (p.t >= 1) { const to = s.rev ? s.e.a : s.e.b; to.target = Math.min(1.2, to.target + 0.5); to.fireCol = p.col; p.i++; p.t = 0; if (p.i >= p.segs.length) p.dead = true; }
   }
   pulses = pulses.filter((p) => !p.dead);
   const ed = Math.exp(-dt * 0.8), nd = Math.exp(-dt * 0.7), ea = Math.min(1, dt * 2);
   for (const x of edges) x.act *= ed;
+  for (const x of NET.wires) x.act *= ed;
   for (const n of G.tree) { n.target *= nd; n.act += (n.target - n.act) * ea; }
+  for (const n of NET.nodes) { n.target *= nd; n.act += (n.target - n.act) * ea; }
   // the path from / to where you are stays softly lit: your breadcrumb trail
   for (let n = nodeFor(G.cwd); n && n.edge; n = n.edge.a) { n.edge.act = Math.max(n.edge.act, 0.45); n.edge.col = colors.accent; }
 
@@ -183,11 +241,6 @@ function frame(now) {
   ctx.globalCompositeOperation = 'source-over';
   ctx.clearRect(0, 0, W, H);
   const glow = !colors.pro;
-  for (const d of dust) {
-    const [x, y] = proj(d.x * 0.6 + cam.x * 0.4, d.y * 0.6 + cam.y * 0.4);    // parallax
-    ctx.fillStyle = rgba(colors.pro ? [120, 140, 170] : colors.accent2, 0.15 + 0.15 * Math.sin(now / 3000 + d.tw));
-    ctx.fillRect(x, y, d.s * 1.4, d.s * 1.4);
-  }
   // level rings
   const c0 = proj(0, 0);
   ctx.setLineDash([2, 7]);
@@ -205,6 +258,25 @@ function frame(now) {
     ctx.stroke();
   }
   ctx.lineWidth = 1;
+  // network wires and nodes
+  NET.projected = [];
+  for (const w of NET.wires) {
+    const off = w.b.kind === 'peer' && !w.b.online, col = w.kind === 'overlay' ? (colors.cat.virt || colors.accent2) : w.b.col;
+    const [ax, ay] = proj(w.a.x, w.a.y), [cx, cy] = proj(w.cx, w.cy), [bx, by] = proj(w.b.x, w.b.y);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(cx, cy, bx, by);
+    if (w.kind === 'overlay' || off) ctx.setLineDash([2, 6]);
+    if (w.act > 0.04 && glow) { ctx.strokeStyle = rgba(w.col || col, w.act * 0.25); ctx.lineWidth = 3 + w.act * 5; ctx.stroke(); }
+    ctx.strokeStyle = rgba(w.act > 0.04 ? (w.col || col) : col, (w.kind === 'overlay' ? 0.18 : off ? 0.12 : colors.pro ? 0.4 : 0.3) + w.act * 0.7);
+    ctx.lineWidth = 1.3 + w.act * 1.6; ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
+  }
+  for (const n of NET.nodes) {
+    const [x, y] = proj(n.x, n.y), dim = n.kind === 'peer' && !n.online, col = dim ? colors.muted : n.col;
+    const r = Math.max(2.5, n.size * Math.min(2.2, Math.sqrt(cam.z * SC)) * (1 + n.act * 0.5));
+    if (!dim) glowAt(col, x, y, r * (3.2 + n.act * 2.5), (glow ? 0.35 : 0.18) + n.act * 0.5);
+    ctx.fillStyle = rgba(col, dim ? 0.45 : 0.95); ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill();
+    ctx.strokeStyle = rgba(col, dim ? 0.4 : 0.8); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(x, y, r + 3, 0, 6.283); ctx.stroke(); ctx.lineWidth = 1;
+    NET.projected.push({ n, x, y, r: r + 4 });
+  }
   // nodes
   projected = [];
   const here = nodeFor(G.cwd);
@@ -270,6 +342,18 @@ function frame(now) {
   // labels
   ctx.globalCompositeOperation = 'source-over';
   ctx.font = `${colors.pro ? 600 : 500} 12px ${colors.font}`; ctx.textBaseline = 'middle';
+  for (const h of NET.projected) {
+    const n = h.n, dim = n.kind === 'peer' && !n.online;
+    const lines = [[n.label + (dim ? ' (offline)' : ''), true]];
+    if (n.sub) lines.push([n.sub, false]);
+    if (n.kind === 'peer' && (n.rxRate || n.txRate)) lines.push([`▼${bytes(n.rxRate || 0)}/s ▲${bytes(n.txRate || 0)}/s`, false]);
+    let ax = n.x >= 0 ? 'left' : 'right', dx = n.x >= 0 ? h.r + 6 : -h.r - 6, dy = -((lines.length - 1) * 13) / 2;
+    if (n.kind === 'router' || n.kind === 'hub') { ax = 'center'; dx = 0; dy = -h.r - 8 - (lines.length - 1) * 13; }
+    if (n.kind === 'nic') { ax = 'center'; dx = 0; dy = h.r + 10; }
+    ctx.textAlign = ax;
+    lines.forEach(([t, main], i) => { ctx.font = main ? `${colors.pro ? 700 : 600} 12px ${colors.font}` : `10.5px ${colors.font}`; ctx.fillStyle = main ? rgba(dim ? colors.muted : colors.pro ? colors.head : n.col, dim ? 0.7 : 1) : rgba(colors.muted, 0.9); ctx.fillText(t, h.x + dx, h.y + dy + i * 13); });
+  }
+  ctx.textAlign = 'left';
   // most important labels first; skip any that would overlap one already drawn
   const prio = (h) => (h.n === here ? 0 : fx.sel === h.n ? 1 : hoverNode === h.n ? 2 : h.n.depth === 0 ? 3 : here.parent >= 0 && h.n === G.tree[here.parent] ? 4 : neighbours.has(h.n) ? 5 : 6);
   const boxes = [];
@@ -299,12 +383,17 @@ wrap.addEventListener('pointermove', (e) => {
   const r = wrap.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
   let best = null, bd = 1e9;
   for (const h of projected) { const d = Math.hypot(h.x - mx, h.y - my); if (d < h.r + 4 && d < bd) { best = h; bd = d; } }
-  hoverNode = best ? best.n : null;
+  let nb = null; for (const h of NET.projected) if (Math.hypot(h.x - mx, h.y - my) < h.r + 4) nb = h;
+  hoverNet = nb ? nb.n : null;
+  hoverNode = nb ? null : best ? best.n : null;
   const tip = $('#maptip');
+  if (nb) { const n = nb.n; tip.style.display = 'block'; tip.style.left = (mx + 14) + 'px'; tip.style.top = (my + 10) + 'px'; tip.textContent = `${n.label} ${n.sub || ''}  ·  click: ${n.kind === 'peer' || n.kind === 'hub' ? 'tailscale status' : 'ip route'}`; wrap.style.cursor = 'pointer'; n.target = Math.max(n.target, 0.6); return; }
   if (best) { tip.style.display = 'block'; tip.style.left = (mx + 14) + 'px'; tip.style.top = (my + 10) + 'px'; tip.textContent = best.n.path + '  ·  click: cd here'; wrap.style.cursor = 'pointer'; }
   else { tip.style.display = 'none'; wrap.style.cursor = ''; }
 });
+let hoverNet = null;
 wrap.addEventListener('click', (e) => {
+  if (!e.target.closest('.term') && hoverNet) return typeAndRun(hoverNet.kind === 'peer' || hoverNet.kind === 'hub' ? 'tailscale status' : 'ip route');
   if (e.target.closest('.term') || !hoverNode) return;
   if (G.mode === 'route') return routeClick(hoverNode);
   typeAndRun('cd ' + relPathTo(hoverNode.path));
@@ -485,7 +574,7 @@ const CMDS = {
       L('  files      cat  head  tail  less  file  stat  wc  grep  du'),
       L('  processes  ps [aux|-ef]  pgrep [-a]  top  systemctl status|--failed  docker ps  journalctl'),
       L('  system     whoami  id  hostname  uname [-a]  uptime  free -h  df -h  date  who  w'),
-      L('  network    ip a  ip -br a  ip route  ss -tln  hostname -I'),
+      L('  network    ip a  ip -br a  ip route  ss -tln  hostname -I  tailscale status|ip'),
       L('  shell      echo  env  history  which  type  man  clear'),
       L('  pipes      cmd | grep word | head -n 5 | wc -l | sort | uniq -c'),
       note('Tab completes names · ↑ ↓ scroll your history · Ctrl+L clears · click a folder on the map to cd there')];
@@ -662,6 +751,21 @@ const CMDS = {
     return [L('Netid State  Local Address:Port      Process', 'o-head'), ...list.map((l) => L(`${l.proto.padEnd(5)} LISTEN ${(fmtAddr(l.addr) + ':' + l.port).padEnd(24)} ${a.includes('p') && l.process ? 'users:(("' + l.process + '"))' : ''}`)), { ...teach('Each line is a door into Terminus: a program waiting for visitors on that port. 0.0.0.0 means "from any network".'), meta: true }];
   },
   async netstat(args) { const l = await CMDS.ss(args); l.unshift(note('netstat is the old tool; modern Linux uses ss. Here is ss:')); return l; },
+  async tailscale(args) {
+    await refreshSys(); const ts = G.sys.net.tailscale, sub = args[0] || 'status';
+    const hub = NET.byId.get('tailscale'), root = G.tree[0];
+    if (!ts || !ts.available) return [L('tailscale: not available to this user (or Tailscale is not installed)', 'o-err')];
+    if (sub === 'ip') return [L(ts.self.ip || '?')];
+    if (sub === 'status') {
+      for (const p of ts.peers) { const n = NET.byId.get('peer:' + p.name); if (n && p.online) setTimeout(() => netRoute([root, hub, n], colors.cat.virt || colors.accent2, 1.6), Math.random() * 500); }
+      const lines = [L(`${(ts.self.ip || '').padEnd(16)} ${String(ts.self.name || G.host).padEnd(16)} linux   -`)];
+      for (const p of ts.peers) lines.push(L(`${(p.ip || '').padEnd(16)} ${p.name.padEnd(16)} ${(p.os || '').padEnd(7)} ${p.online ? (p.active ? `active; ${p.direct ? 'direct' : 'relay "' + (p.relay || '?') + '"'}` : '-') : 'offline'}`, p.online ? '' : 'o-dim'));
+      lines.push({ ...teach('Every device on your tailnet gets a 100.x.y.z address. "direct" means the two devices found a straight path; "relay" means traffic bounces through a Tailscale DERP server.'), meta: true });
+      return lines;
+    }
+    if (/^(up|down|logout|set|login)$/.test(sub)) return refuse('tailscale', `tailscale ${sub} changes your connection and needs sudo.`);
+    return [L(`tailscale ${sub}: SIGNAL knows tailscale status and tailscale ip`, 'o-warn')];
+  },
   async ping(args) { return [L(`ping: SIGNAL can't send packets from your browser.`, 'o-warn'), note(`On Terminus: ping -c 4 ${args.filter((x) => !x.startsWith('-')).pop() || '1.1.1.1'}  (Ctrl+C stops it). It measures how long a round trip takes.`)]; },
   async echo(args) { return [L(args.join(' '))]; },
   async env() { return Object.entries(envVars()).map(([k, v]) => L(`${k}=${v}`)).concat([{ ...teach('These are environment variables. Use one with a $, like: echo $HOME'), meta: true }]); },
@@ -803,6 +907,13 @@ const MISSIONS = [
       { say: 'Brief list of network interfaces: <code>ip -br a</code>', hint: 'ip -br a', check: (c) => c.cmd === 'ip' && !c.args.some((x) => /^(r|ro|route)$/.test(x)) },
       { say: 'Where does traffic go? <code>ip route</code>', hint: 'ip route', check: (c) => c.cmd === 'ip' && c.args.some((x) => /^(r|ro|route)$/.test(x)) },
       { ask: 'What is your router\'s (gateway\'s) IP address?', hint: 'It\'s the address after "default via".', answer: (v) => G.sys.net.gateway && v.trim() === G.sys.net.gateway.ip },
+    ] },
+  { id: 'tailnet', title: 'Your tailnet', setup: () => { const ts = G.sys.net.tailscale || {}; return { online: ts.available ? ts.peers.filter((p) => p.online).length : 0, ok: !!ts.available }; },
+    concept: 'Tailscale joins your devices into one private network over the internet, a tailnet. Each device gets a 100.x.y.z address, and traffic travels encrypted. That is how you and your friends reach Terminus from anywhere without opening router ports.',
+    steps: [
+      { say: 'List the devices on your tailnet: <code>tailscale status</code>', hint: 'tailscale status', check: (c) => c.cmd === 'tailscale' },
+      { say: "Terminus's own Tailscale address: <code>tailscale ip</code>", hint: 'tailscale ip', check: (c) => c.cmd === 'tailscale' && c.args[0] === 'ip' },
+      { ask: 'How many OTHER devices are online on your tailnet right now?', hint: 'Count the lines in tailscale status that do not say offline (not counting Terminus, the first line).', answer: (v, m) => +v.replace(/\D/g, '') === m.online },
     ] },
   { id: 'space', title: 'Disk and memory', concept: 'df -h shows how full each disk is; free -h shows memory. -h means human-readable (G, M) instead of raw numbers.',
     steps: [

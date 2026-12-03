@@ -24,7 +24,7 @@
       twinkle: 900, breathe: 1300, fireLabels: true, procLabelCpu: 5, hoverFire: true, newPath: true, dash: 60 },
   };
   let M = MOODS.calm;
-  const view = { mode: '3d', panX: 0, panY: 0, yaw: 0.6, pitch: -0.35, zoom: 1, spin: !reduceMotion, procs: true, signals: !reduceMotion, family: true, kern: false, labels: false, depth: 3 };
+  const view = { net: true, mode: '3d', panX: 0, panY: 0, yaw: 0.6, pitch: -0.35, zoom: 1, spin: !reduceMotion, procs: true, signals: !reduceMotion, family: true, kern: false, labels: false, depth: 3 };
   let nodes = [], byPath = new Map(), procs = [], procMap = new Map(), bursts = [], feed = [], focusPid = null, hover = null;
   let colors = {}, W = 0, H = 0, DPR = 1, projected = [];
   let edges = [], links = [], pulses = [], dust = [];
@@ -43,7 +43,7 @@
   function drawLegend() {
     document.getElementById('g3legend').innerHTML = Object.entries(window.FHS_CATS).filter(([k]) => k !== 'root')
       .map(([k, c]) => `<span><span class="sw" style="background:${colors.cat[k]}"></span>${esc(c.label)}</span>`).join('')
-      + `<span><span class="sw" style="background:${colors.accent2};border-radius:50%"></span>process</span><span><span class="sw" style="background:${colors.bad};border-radius:50%"></span>busy process</span><span><span class="sw" style="background:${colors.signal};border-radius:50%;box-shadow:0 0 6px ${colors.signal}"></span>signal</span><span><span class="sw" style="background:${colors.pink};border-radius:50%"></span>packet / family link</span>`;
+      + `<span><span class="sw" style="background:${colors.accent2};border-radius:50%"></span>process</span><span><span class="sw" style="background:${colors.bad};border-radius:50%"></span>busy process</span><span><span class="sw" style="background:${colors.signal};border-radius:50%;box-shadow:0 0 6px ${colors.signal}"></span>signal</span><span><span class="sw" style="background:${colors.pink};border-radius:50%"></span>internet packet / family link</span><span><span class="sw" style="background:${colors.warn};border-radius:50%"></span>router</span><span><span class="sw" style="background:${colors.cat.virt};border-radius:50%"></span>Tailscale device</span>`;
   }
   const rgbCache = new Map();
   function rgb(c) {
@@ -127,13 +127,9 @@
       const e = { a: p, b: n, c, act: 0, col: colors.signal, len: L * 1.1 };
       n.edge = e; edges.push(e);
     }
-    // background star dust
-    const rr = rnd(42);
-    dust = Array.from({ length: 220 }, () => {
-      if (view.mode === '2d') { const t = rr() * Math.PI * 2, d = 520 + rr() * 700; return { pos: [Math.cos(t) * d, Math.sin(t) * d, 0], tw: rr() * 6.28, s: 0.5 + rr() * 1.3 }; }
-      const y = rr() * 2 - 1, t = rr() * Math.PI * 2, q = Math.sqrt(1 - y * y), d = 560 + rr() * 380;
-      return { pos: [Math.cos(t) * q * d, y * d, Math.sin(t) * q * d], tw: rr() * 6.28, s: 0.5 + rr() * 1.3 };
-    });
+    dust = [];
+    net.key = '';                                      // network nodes are placed for this view
+    buildNet();
   }
   function layout3d(list, kids) {
     list[0].dir = [0, 0, 0]; list[0].pos = [0, 0, 0];
@@ -265,20 +261,110 @@
     if (!view.signals || pulses.length > MAX_PULSES) return;
     pulses.push({ segs: [{ A: l.a.pos, C: l.c, B: l.b.pos, w: l, to: l.b, len: l.len }], i: 0, t: 0, col, rgbc: rgb(col), size: 1.3, speed: 300 * M.speed, trail: [] });
   }
-  function firePacket(inbound) {
+  // ---------------------------------------------------------------- the network around Terminus
+  // Internet ── router ── network card ── "/"   and   "/" ── Tailscale ── each tailnet device
+  const net = { nodes: [], wires: [], key: '', byId: new Map(), acc: new Map(), prev: new Map() };
+  function netNode(id, kind, label, sub, pos, col) {
+    const old = net.byId.get(id);
+    const n = { id, kind, label, sub, pos, col, size: kind === 'internet' ? 9 : kind === 'router' || kind === 'hub' ? 6.5 : kind === 'nic' ? 5 : 5.5, act: old ? old.act : 0, target: old ? old.target : 0, online: true };
+    net.byId.set(id, n); return n;
+  }
+  function netWire(a, b, bend, kind) {
+    const mid = scl(add(a.pos, b.pos), 0.5), L = len(add(b.pos, scl(a.pos, -1)));
+    const side = [-(b.pos[1] - a.pos[1]) / (L || 1), (b.pos[0] - a.pos[0]) / (L || 1), 0];
+    return { a, b, c: add(mid, scl(side, L * (bend || 0))), act: 0, col: null, len: L * 1.05, kind: kind || 'wire' };
+  }
+  function buildNet() {
+    const sys = window.lastSys;
+    if (!sys || !nodes.length) return;
+    const ts = sys.net.tailscale || {}, gw = sys.net.gateway;
+    const nics = sys.net.interfaces.filter((i) => !/^(lo|veth|docker|br-|tailscale|virbr|wg)/.test(i.name) && i.addrs.some((a) => a.family === 'IPv4'));
+    const peers = ts.available ? ts.peers.slice().sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name)).slice(0, 16) : [];
+    const key = [view.mode, gw && gw.ip, gw && gw.iface, nics.map((i) => i.name).join(','), ts.available, peers.map((p) => p.name).join(',')].join('|');
+    if (key === net.key) {                               // same layout: just refresh the live details
+      for (const p of peers) { const n = net.byId.get('peer:' + p.name); if (n) { n.online = p.online; n.peer = p; } }
+      return;
+    }
+    net.key = key; net.nodes = []; net.wires = [];
+    const flat = view.mode === '2d';
+    const R = flat ? { nic: 470, router: 600, inet: 730, hub: 470, peer: 590 } : { nic: 430, router: 520, inet: 610, hub: 410, peer: 520 };
+    const right = [1, 0, 0], left = [-1, 0, 0];
+    const root = nodes[0];
+    // the internet side
+    const inet = netNode('internet', 'internet', 'Internet', '', add(scl(right, R.inet), [0, flat ? -90 : -70, 0]), colors.pink);
+    const router = netNode('router', 'router', 'Router', gw ? gw.ip : 'no gateway', scl(right, R.router), colors.warn);
+    net.nodes.push(inet, router);
+    net.wires.push(netWire(router, inet, 0.15));
+    nics.forEach((i, k) => {
+      const off = (k - (nics.length - 1) / 2) * 60;
+      const v4 = i.addrs.find((a) => a.family === 'IPv4');
+      const n = netNode('nic:' + i.name, 'nic', i.name, v4 ? v4.cidr : '', add(scl(right, R.nic), [0, off, 0]), colors.accent2);
+      n.iface = i.name; net.nodes.push(n);
+      net.wires.push(netWire(root, n, 0.12), netWire(n, router, 0.1));
+    });
+    // the tailnet side
+    if (ts.available) {
+      const hub = netNode('tailscale', 'hub', 'Tailscale', (ts.self && ts.self.ip) || '', scl(left, R.hub), colors.cat.virt || colors.accent2);
+      net.nodes.push(hub);
+      net.wires.push(netWire(root, hub, -0.12));
+      const ride = netWire(hub, inet, 0, 'overlay');     // the tailnet rides over the internet
+      ride.c = [0, -R.inet * 0.95, 0];
+      net.wires.push(ride);
+      const m = peers.length, spread = Math.min(0.32, 2.4 / Math.max(1, m));
+      peers.forEach((p, k) => {
+        const a = (k - (m - 1) / 2) * spread;
+        const dir = [-Math.cos(a), Math.sin(a), flat ? 0 : (k % 2 ? 40 : -40) / R.peer];
+        const n = netNode('peer:' + p.name, 'peer', p.name, p.ip, scl(dir, R.peer), colors.cat.virt || colors.accent2);
+        n.peer = p; n.online = p.online; net.nodes.push(n);
+        const w = netWire(hub, n, 0.08); w.peer = p.name; net.wires.push(w);
+      });
+    }
+  }
+  const wireTo = (a, b) => net.wires.find((w) => (w.a === a && w.b === b) || (w.a === b && w.b === a));
+  function netSeg(a, b) { const w = wireTo(a, b); if (!w) return null; return { A: a.pos, C: w.c, B: b.pos, w, to: b, len: w.len, fixed: true }; }
+  function fireRoute(chain, col, size = 1.2) {
     if (!view.signals || pulses.length > MAX_PULSES) return;
-    const d = dust[(Math.random() * dust.length) | 0];
-    if (!d) return;
-    const far = scl(norm(d.pos), 640), c = add(scl(far, 0.45), [(Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120]);
-    const s = inbound ? { A: far, C: c, B: [0, 0, 0], w: null, to: nodes[0], len: 700 } : { A: [0, 0, 0], C: c, B: far, w: null, to: null, len: 700 };
-    pulses.push({ segs: [s], i: 0, t: 0, col: colors.pink, rgbc: rgb(colors.pink), size: 1.2, speed: 520 * M.packetSpeed, trail: [], packet: true });
+    const segs = [];
+    for (let i = 0; i < chain.length - 1; i++) { const sg = netSeg(chain[i], chain[i + 1]); if (sg) segs.push(sg); }
+    if (segs.length) pulses.push({ segs, i: 0, t: 0, col, rgbc: rgb(col), size, speed: 300 * M.packetSpeed, trail: [], packet: true });
+  }
+  function netSpawn(dt) {
+    const sys = window.lastSys;
+    if (!sys || !view.net) return;
+    buildNet();
+    const root = nodes[0], inet = net.byId.get('internet'), router = net.byId.get('router');
+    const gwNic = sys.net.gateway && net.byId.get('nic:' + sys.net.gateway.iface);
+    const bump = (k, rate) => { const v = (net.acc.get(k) || 0) + Math.min(6, Math.log10(1 + rate / 400) * 1.5) * M.packetRate * dt; net.acc.set(k, v); return v; };
+    // internet traffic: in through the router to "/", and back out
+    const gi = gwNic && sys.net.interfaces.find((i) => i.name === gwNic.iface);
+    if (gi && gi.rates && inet && router) {
+      while (bump('rx', gi.rates.rxRate) >= 1) { net.acc.set('rx', net.acc.get('rx') - 1); fireRoute([inet, router, gwNic, root], colors.pink); }
+      while (bump('tx', gi.rates.txRate) >= 1) { net.acc.set('tx', net.acc.get('tx') - 1); fireRoute([root, gwNic, router, inet], colors.accent2); }
+    }
+    // tailnet traffic, per device, from Tailscale's own byte counters
+    const hub = net.byId.get('tailscale'), ts = sys.net.tailscale;
+    if (hub && ts && ts.available) {
+      const now = Date.now();
+      for (const p of ts.peers) {
+        const n = net.byId.get('peer:' + p.name); if (!n) continue;
+        const pr = net.prev.get(p.name);
+        if (!pr || pr.rx !== p.rx || pr.tx !== p.tx) {
+          if (pr) { const sec = Math.max(1, (now - pr.t) / 1000); n.rxRate = Math.max(0, (p.rx - pr.rx) / sec); n.txRate = Math.max(0, (p.tx - pr.tx) / sec); }
+          net.prev.set(p.name, { rx: p.rx, tx: p.tx, t: now });
+        } else if (now - pr.t > 12000) { n.rxRate = 0; n.txRate = 0; }
+        const col = colors.cat.virt || colors.accent2;
+        if (n.rxRate && bump('p-rx:' + p.name, n.rxRate) >= 1) { net.acc.set('p-rx:' + p.name, 0); fireRoute([n, hub, root], col); }
+        if (n.txRate && bump('p-tx:' + p.name, n.txRate) >= 1) { net.acc.set('p-tx:' + p.name, 0); fireRoute([root, hub, n], col); }
+        // a slow heartbeat on links to devices that are online, so you can see they're connected
+        if (p.online && Math.random() < 0.025 * dt * M.packetRate * 3) fireRoute([hub, n], col, 0.8);
+      }
+    }
   }
   function randomLeaf() {
     let n = nodes[0];
     for (let k = 0; k < 6 && n.kids && n.kids.length; k++) { if (k > 0 && Math.random() < 0.25) break; n = n.kids[(Math.random() * n.kids.length) | 0]; }
     return n;
   }
-  const netAcc = { rx: 0, tx: 0 };
   function spawn(dt) {
     if (!view.signals || !nodes.length) return;
     const sys = window.lastSys;
@@ -299,16 +385,7 @@
       const busy = l.procs.reduce((a, p) => a + p.cpu, 0);
       if (Math.random() < (0.03 + busy * 0.02) * M.linkRate * dt) fireLink(l, colors.pink);
     }
-    // network: packets in and out, log-scaled so idle is calm and busy is busy
-    if (sys && sys.net.gateway) {
-      const gi = sys.net.interfaces.find((i) => i.name === sys.net.gateway.iface);
-      if (gi && gi.rates) {
-        netAcc.rx += Math.min(8, Math.log10(1 + gi.rates.rxRate / 500) * 1.6) * M.packetRate * dt;
-        netAcc.tx += Math.min(8, Math.log10(1 + gi.rates.txRate / 500) * 1.6) * M.packetRate * dt;
-        while (netAcc.rx >= 1) { firePacket(true); netAcc.rx -= 1; }
-        while (netAcc.tx >= 1) { firePacket(false); netAcc.tx -= 1; }
-      }
-    }
+    netSpawn(dt);
   }
   function advance(dt) {
     for (const p of pulses) {
@@ -325,8 +402,10 @@
     const decay = Math.exp(-dt * M.edgeDecay);
     for (const e of edges) e.act *= decay;
     for (const l of links) l.act *= decay;
+    for (const w of net.wires) w.act *= decay;
     const nd = Math.exp(-dt * M.nodeDecay), ease = Math.min(1, dt * M.nodeEase);
     for (const n of nodes) { n.target = (n.target || 0) * nd; n.act += (n.target - n.act) * ease; }
+    for (const n of net.nodes) { n.target = (n.target || 0) * nd; n.act += (n.target - n.act) * ease; }
   }
 
   // ---------------------------------------------------------------- rendering
@@ -349,9 +428,12 @@
     const dist = 900, k = (dist / Math.max(80, dist + z2)) * scale;
     return [W / 2 + x1 * k, H / 2 + y2 * k, z2, k];
   }
+  // the world outside Terminus doesn't spin: only the folders and processes do
+  function projectFixed(p) { const y0 = view.yaw, p0 = view.pitch, c = cam; cam = { ...c, cy: 1, sy: 0, cp: 1, sp: 0 }; const r = project(p); cam = c; return r; }
   const nearF = (z) => Math.max(0.18, Math.min(1, (700 - z) / 900));
-  function drawCurve(A, C, B) {
-    const a = project(A), c = project(C), b = project(B);
+  function drawCurve(A, C, B, fixed) {
+    const P = fixed ? projectFixed : project;
+    const a = P(A), c = P(C), b = P(B);
     ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.quadraticCurveTo(c[0], c[1], b[0], b[1]);
     return (a[2] + b[2]) / 2;
   }
@@ -364,7 +446,7 @@
     if (!visible || !nodes.length || !W) return;
     if (view.spin && !drag.on) view.yaw += dt * M.spin * (view.mode === '2d' ? 0.35 : 1);
     cam = { cy: Math.cos(view.yaw), sy: Math.sin(view.yaw), cp: Math.cos(view.pitch), sp: Math.sin(view.pitch),
-      scale: view.mode === '2d' ? Math.min(W, H) / 900 * view.zoom : Math.min(W * 0.75, H) / 640 * view.zoom };
+      scale: view.mode === '2d' ? Math.min(W, H) / 900 * view.zoom : Math.min(W * 0.75, H) / 700 * view.zoom };
     spawn(dt); advance(dt);
 
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -372,14 +454,6 @@
     ctx.clearRect(0, 0, W, H);
     const glow = !colors.pro;
     const signalRGB = rgb(colors.signal), white = colors.pro ? [20, 30, 50] : [255, 255, 255];
-
-    // star dust (twinkles, rotates with the scene for depth)
-    for (const d of dust) {
-      const [x, y, z, k] = project(d.pos);
-      const a = (0.25 + 0.25 * Math.sin(now / M.twinkle + d.tw)) * nearF(z - 400);
-      ctx.fillStyle = rgba(colors.pro ? [120, 140, 170] : signalRGB, a);
-      ctx.fillRect(x, y, d.s * k * 1.4, d.s * k * 1.4);
-    }
 
     if (view.mode === '2d') {                           // faint rings: one per folder level
       const c = project([0, 0, 0]), maxD = nodes.reduce((m, n) => Math.max(m, n.depth), 0);
@@ -426,8 +500,36 @@
     }
     ctx.lineWidth = 1;
 
-    // neurons (folders), far to near; they swell and flash when a signal arrives
     projected = [];
+    // the network: wires to the router, internet and tailnet devices
+    if (view.net) {
+      for (const w of net.wires) {
+        const act = Math.min(1, w.act), off = (w.b.kind === 'peer' && !w.b.online);
+        const z = drawCurve(w.a.pos, w.c, w.b.pos, true);
+        const col = w.kind === 'overlay' ? (colors.cat.virt || colors.accent2) : w.b.col;
+        if (w.kind === 'overlay' || off) ctx.setLineDash([2, 6]);
+        if (act > 0.04 && glow) { ctx.strokeStyle = rgba(w.col || col, act * 0.25); ctx.lineWidth = 3 + act * 5; ctx.stroke(); }
+        ctx.strokeStyle = rgba(act > 0.04 ? (w.col || col) : col, (w.kind === 'overlay' ? 0.18 : off ? 0.12 : colors.pro ? 0.35 : 0.28) * nearF(z) + act * 0.7);
+        ctx.lineWidth = 1 + act * 1.6 + (w.kind === 'overlay' || off ? 0 : 0.4);
+        ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
+      }
+      for (const n of net.nodes) {
+        n.p = projectFixed(n.pos);
+        const [x, y, z, k] = n.p, act = Math.min(1.2, n.act), dim = n.kind === 'peer' && !n.online;
+        const r = Math.max(2, n.size * k * (1 + act * 0.5) * (1 + 0.05 * Math.sin(now / M.breathe + n.size)));
+        const col = dim ? colors.muted : n.col;
+        if (!dim) glowAt(col, x, y, r * (3.2 + act * 2.5), (glow ? 0.35 : 0.18) + act * 0.5);
+        ctx.fillStyle = rgba(col, dim ? 0.45 : 0.95); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = rgba(col, dim ? 0.4 : 0.8); ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.arc(x, y, r + 3, 0, Math.PI * 2); ctx.stroke();
+        if (n.kind === 'internet') { ctx.beginPath(); ctx.ellipse(x, y, r * 0.45, r, 0, 0, Math.PI * 2); ctx.moveTo(x - r, y); ctx.lineTo(x + r, y); ctx.strokeStyle = rgba(colors.pro ? '#ffffff' : '#000000', 0.55); ctx.stroke(); }
+        if (n.kind === 'peer' && n.peer && n.peer.active) { ctx.strokeStyle = rgba(col, 0.5 + 0.4 * Math.sin(now / 500)); ctx.beginPath(); ctx.arc(x, y, r + 7, 0, Math.PI * 2); ctx.stroke(); }
+        ctx.lineWidth = 1;
+        projected.push({ x, y, r: Math.max(r + 3, 8), z, net: n });
+      }
+    }
+
+    // neurons (folders), far to near; they swell and flash when a signal arrives
     const order = nodes.slice().sort((a, b) => b.p[2] - a.p[2]);
     for (const n of order) {
       const [x, y, z, k] = n.p;
@@ -452,7 +554,7 @@
     // signals: bright head with a fading tail
     for (const p of pulses) {
       const s = p.segs[p.i];
-      const pos = project(bez(s.A, s.C, s.B, p.t));
+      const pos = (s.fixed ? projectFixed : project)(bez(s.A, s.C, s.B, p.t));
       if (p.lastSeg !== p.i) { p.trail = []; p.lastSeg = p.i; }
       p.trail.push(pos); if (p.trail.length > (p.packet ? 7 : 10)) p.trail.shift();
       const near = nearF(pos[2]);
@@ -534,6 +636,23 @@
         ctx.textAlign = 'left';
       } else ctx.fillText(text, x + n.size * n.p[3] + 5, y);
     }
+    if (view.net) for (const n of net.nodes) {
+      const [x, y, , k] = n.p, dim = n.kind === 'peer' && !n.online, r = n.size * k + 9;
+      const lines = [[n.label + (dim ? ' (offline)' : ''), true]];
+      if (n.sub) lines.push([n.sub, false]);
+      if (n.kind === 'peer' && (n.rxRate || n.txRate)) lines.push([`▼${bytes(n.rxRate || 0)}/s ▲${bytes(n.txRate || 0)}/s`, false]);
+      // where the words go: router above, network card below, everything else outward
+      let ax = n.pos[0] >= 0 ? 'left' : 'right', dx = n.pos[0] >= 0 ? r : -r, dy = -((lines.length - 1) * 13) / 2;
+      if (n.kind === 'router' || n.kind === 'hub') { ax = 'center'; dx = 0; dy = -r - 6 - (lines.length - 1) * 13; }
+      if (n.kind === 'nic') { ax = 'center'; dx = 0; dy = r + 8; }
+      ctx.textAlign = ax;
+      lines.forEach(([t, main], i) => {
+        ctx.font = main ? `${colors.pro ? 700 : 600} 12px ${getComputedStyle(document.body).fontFamily}` : `10.5px ${getComputedStyle(document.body).fontFamily}`;
+        ctx.fillStyle = main ? rgba(dim ? colors.muted : colors.pro ? colors.head : n.col, dim ? 0.7 : 1) : rgba(colors.muted, 0.9);
+        ctx.fillText(t, x + dx, y + dy + i * 13);
+      });
+      ctx.textAlign = 'left';
+    }
     for (const h of projected) {
       if (!h.proc) continue;
       const p = h.proc;
@@ -559,12 +678,23 @@
     }
     let best = null, bd = 1e9;
     for (const h of projected) { const d = Math.hypot(h.x - mx, h.y - my); if (d < h.r + 4 && (d < bd - 2 || (Math.abs(d - bd) <= 2 && h.z < best.z))) { best = h; bd = d; } }
+    if (best && best.net && (!hover || hover.net !== best.net) && !drag.on) best.net.target = Math.max(best.net.target || 0, 0.7);
     if (best && best.node && (!hover || hover.node !== best.node) && !drag.on) { if (M.hoverFire) firePath(best.node, colors.signal, 1.6, 2.2); else best.node.target = Math.max(best.node.target || 0, 0.6); } // hovering a folder sends a signal to it
     hover = best;
     if (best) {
       tip.style.display = 'block';
       tip.style.left = Math.min(mx + 14, W - 330) + 'px'; tip.style.top = Math.min(my + 14, H - 110) + 'px';
-      if (best.node) {
+      if (best.net) {
+        const n = best.net, sys = window.lastSys || { net: {} };
+        const tipText = {
+          internet: '<b>The Internet</b><br>Everything outside your home. Traffic to and from it passes through your router.<br><span class="muted">pink = coming in · blue = going out</span>',
+          router: `<b>Your router</b> <span class="mono">${esc(n.sub)}</span><br>The gateway: the door between your home network and the internet. Try <code>ip route</code>: it's the "default via" address.`,
+          nic: `<b>Network card ${esc(n.label)}</b> <span class="mono">${esc(n.sub)}</span><br>Terminus's connection to your home network.${(() => { const i = (sys.net.interfaces || []).find((x) => x.name === n.iface); return i && i.rates ? `<br>▼ ${bytes(i.rates.rxRate)}/s · ▲ ${bytes(i.rates.txRate)}/s` : ''; })()}`,
+          hub: `<b>Tailscale</b> <span class="mono">${esc(n.sub)}</span><br>Your private network. Each device gets a 100.x.y.z address, and traffic travels encrypted (WireGuard) over the internet. That's the dotted line.`,
+          peer: (() => { const p = n.peer || {}; return `<b>${esc(p.name)}</b> <span class="muted">${esc(p.os || '')}</span><br><span class="mono">${esc(p.ip || '')}</span> ${p.dns ? `<span class="muted">${esc(p.dns)}</span>` : ''}<br>${p.online ? (p.active ? '<span style="color:var(--ok)">online · talking to Terminus now</span>' : '<span style="color:var(--ok)">online</span>') : '<span class="muted">offline</span>'}${p.online ? ` · ${p.direct ? 'direct connection' : p.relay ? `relayed via DERP (${esc(p.relay)})` : ''}` : ''}<br><span class="muted">total: got ${bytes(p.rx)} · sent ${bytes(p.tx)}</span>`; })(),
+        }[n.kind];
+        tip.innerHTML = tipText + '<br><span class="muted">click for the Network tab</span>';
+      } else if (best.node) {
         const n = best.node, k = window.FHS[n.path];
         tip.innerHTML = `<b class="mono">${esc(n.path)}</b><br>${n.dirs} folders · ${n.files} files${n.more ? ` <span class="muted">(${n.more} subfolders not drawn)</span>` : ''}${n.locked ? '<br><span style="color:var(--warn)">🔒 not readable by the dashboard user</span>' : ''}${k ? `<br><span class="muted">${esc(k.title)}</span>` : ''}<br><span class="muted">click to open in File system</span>`;
       } else {
@@ -578,6 +708,7 @@
     stage.classList.remove('drag');
     const wasClick = drag.moved < 5; drag.on = false;
     if (!wasClick || !hover) return;
+    if (hover.net) { if (document.getElementById('tab-net')) { if (isFull()) toggleFull(); showTab('net'); } else location.href = '/#tab=net'; return; }
     if (hover.node && typeof showTab === 'function') { const path = hover.node.path; const go = () => { showTab('files'); openDir(path); }; if (isFull()) toggleFull().then(go); else go(); }
     else if (hover.proc) {
       const p = hover.proc;
@@ -605,6 +736,7 @@
   toggle('g3spin', 'spin'); toggle('g3procs', 'procs'); toggle('g3kern', 'kern'); toggle('g3labels', 'labels');
   toggle('g3signals', 'signals', () => { if (!view.signals) pulses = []; });
   toggle('g3family', 'family');
+  toggle('g3net', 'net');
   document.getElementById('g3reset').addEventListener('click', resetView);
   function resetView() { view.yaw = view.mode === '2d' ? 0 : 0.6; view.pitch = -0.35; view.zoom = 1; view.panX = 0; view.panY = 0; focusPid = null; renderTop(); }
   // 3D / 2D switch

@@ -36,6 +36,7 @@
           <button id="g3spin" class="on" title="Pause or resume rotation">⟳ spin</button>
           <button id="g3procs" class="on" title="Show running processes">◉ processes</button>
           <button id="g3signals" class="on" title="Neural signals: pulses along folder paths, process family links, network packets">⚡ signals</button>
+          <button id="g3net" class="on" title="Router, internet and your Tailscale devices">🌐 network</button>
           <button id="g3family" class="on" title="Links between each process and the process that started it">⤳ family</button>
           <button id="g3kern" title="Also show kernel threads (the [bracketed] ones in ps)">kernel threads</button>
           <button id="g3labels" title="More folder labels">labels</button>
@@ -55,7 +56,7 @@
           <div id="g3legend" class="g3legend"></div>
         </aside>
       </div>
-      <p class="src">Every dot is a real folder on Terminus, coloured by what it's for. Every small orbiting light is a running process, beside the folder its program runs from. Like neurons firing, busy processes send signals from <code>/</code> down the path to their folder, and the pathways light up as signals pass. More CPU means more signals. Dashed arcs link each process to the process that started it (its parent, PPID). Pink packets fly in and out with real network traffic. Faint sparks fire faster when the whole CPU is busier. Sources: <code>/</code> walked with <code>readdir</code>, processes from <code>ps -eo pid,user,pcpu,args</code>.</p>
+      <p class="src">Every dot is a real folder on Terminus, coloured by what it's for. Every small orbiting light is a running process, beside the folder its program runs from. Like neurons firing, busy processes send signals from <code>/</code> down the path to their folder, and the pathways light up as signals pass. More CPU means more signals. Dashed arcs link each process to the process that started it (its parent, PPID). On the right, your network card links Terminus to your router and the Internet. On the left, Tailscale links it to every device on your tailnet (dim when offline). Packets travel those links with real traffic: pink coming in, blue going out, purple for each Tailscale device. Faint sparks fire faster when the whole CPU is busier. Sources: <code>/</code> walked with <code>readdir</code>, processes from <code>ps -eo pid,user,pcpu,args</code>.</p>
     </div>
     <div class="tiles" id="tiles" style="margin-top:14px"></div>
     <div class="grid">

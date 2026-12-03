@@ -252,7 +252,10 @@ async function tailscale() {
   try {
     const j = JSON.parse(out);
     const peers = Object.values(j.Peer || {}).map((p) => ({
-      name: (p.HostName || p.DNSName || '').replace(/\.$/, ''), ip: (p.TailscaleIPs || [])[0], os: p.OS, online: !!p.Online,
+      name: (p.HostName || (p.DNSName || '').split('.')[0] || '').replace(/\.$/, ''), dns: (p.DNSName || '').replace(/\.$/, ''),
+      ip: (p.TailscaleIPs || [])[0], os: p.OS, online: !!p.Online, active: !!p.Active,
+      rx: p.RxBytes || 0, tx: p.TxBytes || 0,                       // bytes this machine got from / sent to that device
+      direct: !!p.CurAddr, relay: p.Relay || '', lastSeen: p.LastSeen || null, exitNode: !!p.ExitNode,
     }));
     return { available: true, state: j.BackendState, self: { name: j.Self && j.Self.HostName, ip: j.Self && (j.Self.TailscaleIPs || [])[0] }, tailnet: j.CurrentTailnet && j.CurrentTailnet.Name, peers };
   } catch { return { available: false }; }
@@ -294,7 +297,7 @@ async function system() {
     cached('os', 3600e3, osRelease), memInfo(), cached('df', 10e3, disks), temps(),
     cached('ps', 2500, processes), cached('svc', 10e3, services), cached('docker', 5e3, docker),
     cached('ss', 4e3, listening), gateway(), cached('dns', 60e3, dns), cached('links', 10e3, linkInfo),
-    wireless(), cached('ts', 15e3, tailscale), cached('who', 15e3, loggedIn), withTimeout(packages(), 300, null),
+    wireless(), cached('ts', 4e3, tailscale), cached('who', 15e3, loggedIn), withTimeout(packages(), 300, null),
     cached('id', 3600e3, identity),
   ]);
   const cpus = os.cpus();

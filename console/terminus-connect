@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# terminus-connect: what runs inside each Terminus Console window.
+#
+#   terminus-connect                 a shell on Terminus
+#   terminus-connect cardputer       ssh to a device (asks the username the first time)
+#   terminus-connect cardputer ask   ask the username again
+#
+# Every window lives in its own tmux session, so closing the browser tab does not
+# stop what's running: open the same device again and you're right back where you were.
+set -u
+
+target="${1:-terminus}"
+mode="${2:-}"
+CONF="$HOME/.config/terminus-console"
+USERS="$CONF/users"
+TMUX_CMD=(tmux -L terminus-console -f /opt/terminus-console/tmux.conf)
+mkdir -p "$CONF"
+
+# Only plain device names or IP addresses: nothing that could sneak in extra options.
+if ! [[ $target =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
+  echo "That doesn't look like a device name: $target"; sleep 6; exit 1
+fi
+session="tc-${target//./_}"
+
+if [ "$target" = "terminus" ]; then
+  exec "${TMUX_CMD[@]}" new-session -A -s "$session"
+fi
+
+# Username: asked the first time, remembered after that.
+user="$(awk -v t="$target" '$1 == t { print $2; exit }' "$USERS" 2>/dev/null)"
+if [ -z "$user" ] || [ "$mode" = "ask" ]; then
+  [ "$mode" = "ask" ] && "${TMUX_CMD[@]}" kill-session -t "$session" 2>/dev/null
+  default="${user:-$(id -un)}"
+  echo
+  echo "  Connecting to $target"
+  read -r -p "  Username on $target [$default]: " typed
+  user="${typed:-$default}"
+  if ! [[ $user =~ ^[a-z_][a-z0-9_.-]{0,31}$ ]]; then echo "  That isn't a valid username."; sleep 6; exit 1; fi
+  { grep -v "^$target " "$USERS" 2>/dev/null; echo "$target $user"; } > "$USERS.tmp" && mv "$USERS.tmp" "$USERS"
+  echo "  Saved. (To change it later, use \"change user\" in Terminus Console.)"
+fi
+
+# A key means no password every time. Offer to set one up the first time.
+if ! "${TMUX_CMD[@]}" has-session -t "$session" 2>/dev/null; then
+  if [ ! -f "$HOME/.ssh/id_ed25519" ]; then
+    echo
+    read -r -p "  Terminus has no SSH key yet. Make one now so you won't need passwords? [Y/n] " a
+    if [ "${a:-y}" != "n" ] && [ "${a:-y}" != "N" ]; then
+      mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+      ssh-keygen -q -t ed25519 -N "" -C "terminus-console@$(hostname)" -f "$HOME/.ssh/id_ed25519" && echo "  Key created."
+    fi
+  fi
+  if [ -f "$HOME/.ssh/id_ed25519" ] && ! ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=accept-new "$user@$target" true 2>/dev/null; then
+    echo
+    read -r -p "  Copy Terminus's key to $user@$target? You'll type that device's password once. [Y/n] " a
+    if [ "${a:-y}" != "n" ] && [ "${a:-y}" != "N" ]; then
+      ssh-copy-id -o StrictHostKeyChecking=accept-new "$user@$target" || echo "  (Couldn't copy the key. You can still log in with the password.)"
+    fi
+  fi
+fi
+
+exec "${TMUX_CMD[@]}" new-session -A -s "$session" ssh -t -o StrictHostKeyChecking=accept-new "$user@$target"

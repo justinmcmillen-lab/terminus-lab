@@ -57,6 +57,7 @@ function showTab(name) {
   store.set('tab', name);
   if (name === 'files' && !fsState.loaded) openDir(fsState.path);
   if (name === 'net' && window.lastSys) renderNet(window.lastSys);
+  if (name === 'term' && window.lastSys) renderTerm(window.lastSys);
 }
 $$('.tab').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
@@ -465,6 +466,53 @@ function renderNetMap(s) {
   el.innerHTML = svg;
 }
 
+// ============================================================ TERMINALS (Terminus Console)
+// The terminals themselves live in a separate, password-protected service that only listens on
+// your tailnet. This dashboard stays look-only: it just shows that service in a frame.
+const termState = { shownFor: null, reach: null };
+function renderTerm(s) {
+  const c = s.console || { installed: false };
+  const ts = s.net.tailscale || {};
+  const tsHost = ts.self && ts.self.name ? ts.self.name.toLowerCase() : s.hostname.toLowerCase();
+  const tsUrl = c.port && ts.self && ts.self.ip ? `http://${ts.self.ip}:${c.port}/` : null;
+  const here = `http://${location.hostname}:${c.port}/`;
+  if (!c.installed) {
+    termState.shownFor = null;
+    $('#termstat').textContent = '· not installed';
+    $('#termtools').innerHTML = '';
+    $('#termbody').innerHTML = `<p>Real terminal windows for Terminus and every device on your tailnet (the Cardputer, Proxmox, your iMac…), right in the browser. They come from <b>Terminus Console</b>, a separate service so this dashboard stays look-only.</p>
+      <ul class="steps2"><li>Only reachable over <b>Tailscale</b>, never your home Wi-Fi</li><li>Needs a <b>password</b> before any terminal opens</li><li>Windows keep running when you close them (tmux), so you can pick up from any device</li><li>Asks your username on each device the first time, and offers to set up an SSH key so you won't need passwords after that</li></ul>
+      <p style="margin-top:14px">To install it, run this on Terminus (it asks you to choose a password):</p>
+      <pre>cd ~/terminus-lab && git pull && sudo ./console/install-console.sh</pre>`;
+    return;
+  }
+  if (!c.active) {
+    termState.shownFor = null;
+    $('#termstat').textContent = '· not running';
+    $('#termtools').innerHTML = '';
+    $('#termbody').innerHTML = `<p class="err">Terminus Console is installed but not running.</p><pre>sudo systemctl start terminus-console\njournalctl -u terminus-console -n 30</pre>`;
+    return;
+  }
+  if (termState.shownFor === here) return;                     // already showing: don't reload the terminals
+  $('#termstat').textContent = '· tailnet only · password protected';
+  $('#termtools').innerHTML = `<a href="${esc(here)}" target="_blank" rel="noopener">⤢ open in its own tab</a>`;
+  $('#termbody').innerHTML = '<p class="muted">connecting…</p>';
+  termState.shownFor = here;
+  // can this browser reach the console at the same address it used for the dashboard?
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 3500);
+  fetch(here + 'ping', { mode: 'no-cors', signal: ctl.signal }).then(() => {
+    clearTimeout(timer);
+    $('#termbody').innerHTML = `<iframe class="termframe" src="${esc(here)}" title="Terminus Console" allow="clipboard-read; clipboard-write"></iframe>
+      <p class="src">Sign in with your console password. Close a window and its session keeps running; open the same device again to pick up where you left off. Type <code>exit</code> to really end one.</p>`;
+  }).catch(() => {
+    clearTimeout(timer);
+    $('#termbody').innerHTML = `<p>This browser opened the dashboard as <b class="mono">${esc(location.hostname)}</b>, which isn't Terminus's Tailscale address, and the console only answers on your tailnet.</p>
+      <p>Open it with the Tailscale address instead (Tailscale must be on for this device):</p>
+      <p>${tsUrl ? `<a class="btn" href="${esc(tsUrl)}" target="_blank" rel="noopener">open ${esc(tsUrl)}</a>` : ''} <a class="btn ghost" href="http://${esc(tsHost)}:${c.port}/" target="_blank" rel="noopener">open http://${esc(tsHost)}:${c.port}/</a></p>
+      <p class="muted" style="font-size:12px">Tip: open this dashboard as <span class="mono">http://${esc(tsHost)}:${esc(location.port || '80')}</span> and the terminals will show right here.</p>`;
+  });
+}
+
 // ============================================================ LEARN
 $$('.sub').forEach((b) => b.addEventListener('click', () => {
   $$('.sub').forEach((x) => x.classList.toggle('on', x === b));
@@ -519,6 +567,7 @@ async function tick() {
     window.lastSys = s; failures = 0;
     renderDash(s);
     if ($('#tab-net').classList.contains('active')) renderNet(s);
+    if ($('#tab-term').classList.contains('active')) renderTerm(s);
   } catch (e) {
     failures++;
     $('#hostline').innerHTML = `<span class="err">lost contact with Terminus (${esc(e.message)}) · retrying…</span>`;

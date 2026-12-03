@@ -278,6 +278,13 @@ async function recentLogs() {
   if (out === null) return { available: false, lines: [] };
   return { available: true, lines: out.trim().split('\n').filter(Boolean).slice(-40) };
 }
+async function consoleInfo() {
+  const unit = await readText('/etc/systemd/system/terminus-console.service');
+  if (!unit) return { installed: false };
+  const port = Number((unit.match(/^Environment=PORT=(\d+)/m) || [])[1] || 7681);
+  const st = await run('systemctl', ['is-active', 'terminus-console']);
+  return { installed: true, active: (st || '').trim() === 'active', port };
+}
 async function appsStatus(listen) {
   let apps = [];
   try { apps = JSON.parse(await fsp.readFile(APPS_FILE, 'utf8')); } catch {}
@@ -293,12 +300,12 @@ async function identity() {
 }
 
 async function system() {
-  const [osName, mem, dsk, tmp, procs, svc, dock, listen, gw, ns, links, wifi, ts, who, pk, me] = await Promise.all([
+  const [osName, mem, dsk, tmp, procs, svc, dock, listen, gw, ns, links, wifi, ts, who, pk, me, con] = await Promise.all([
     cached('os', 3600e3, osRelease), memInfo(), cached('df', 10e3, disks), temps(),
     cached('ps', 2500, processes), cached('svc', 10e3, services), cached('docker', 5e3, docker),
     cached('ss', 4e3, listening), gateway(), cached('dns', 60e3, dns), cached('links', 10e3, linkInfo),
     wireless(), cached('ts', 4e3, tailscale), cached('who', 15e3, loggedIn), withTimeout(packages(), 300, null),
-    cached('id', 3600e3, identity),
+    cached('id', 3600e3, identity), cached('console', 10e3, consoleInfo),
   ]);
   const cpus = os.cpus();
   const ifaces = Object.entries(os.networkInterfaces()).map(([name, addrs]) => ({
@@ -310,7 +317,7 @@ async function system() {
     uptime: os.uptime(), load: os.loadavg(), cpu: { model: cpus[0] ? cpus[0].model.replace(/\s+/g, ' ') : '?', count: cpus.length, mhz: cpus.map((c) => c.speed), usage: cpuNow },
     mem, disks: dsk, sensors: tmp, processes: procs, services: svc, docker: dock, listening: listen,
     apps: await appsStatus(listen), net: { interfaces: ifaces, gateway: gw, dns: ns, tailscale: ts }, users: who, packages: pk,
-    me, node: process.version,
+    me, node: process.version, console: con,
   };
 }
 

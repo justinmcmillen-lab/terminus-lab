@@ -56,7 +56,11 @@ install -m 0644 "$SRC/server.js" "$DEST/server.js"
 install -m 0644 "$SRC/apps.json" "$DEST/apps.json"
 install -m 0644 "$SRC"/public/* "$DEST/public/"
 install -m 0644 "$SRC/README.md" "$DEST/README.md" 2>/dev/null || true
-if [ -n "$KEEP_APPS" ]; then cp "$KEEP_APPS" "$DEST/apps.json"; rm -f "$KEEP_APPS"; say "Kept your existing apps.json"; fi
+if [ -n "$KEEP_APPS" ]; then
+  # keep your apps.json, but add any new apps that come with this version
+  "$NODE" -e 'const fs=require("fs");const mine=JSON.parse(fs.readFileSync(process.argv[1]));const def=JSON.parse(fs.readFileSync(process.argv[2]));for(const a of def)if(!mine.some(m=>m.name===a.name))mine.push(a);fs.writeFileSync(process.argv[3],JSON.stringify(mine,null,2)+"\n")' "$KEEP_APPS" "$SRC/apps.json" "$DEST/apps.json" || cp "$KEEP_APPS" "$DEST/apps.json"
+  rm -f "$KEEP_APPS"; say "Kept your apps.json (and added any new apps)"
+fi
 chown -R root:root "$DEST"
 
 # 3. systemd service
@@ -74,7 +78,13 @@ if [ -z "${NO_ARCADE:-}" ] && [ -f /opt/terminus-zero/make_lobby.py ]; then
   python3 "$SRC/arcade/add_to_arcade.py" "$PORT" "$SRC/arcade" | tail -1 || say "(couldn't update the arcade; later run: sudo python3 $SRC/arcade/add_to_arcade.py $PORT)"
 fi
 
-# 5. Firewall hint
+# 5. Terminus Console (browser terminals): refresh it too, if you installed it
+if [ -f /etc/systemd/system/terminus-console.service ]; then
+  say "Updating Terminus Console"
+  "$SRC/console/install-console.sh" | tail -n 3 || say "(couldn't update Terminus Console; run: sudo ./console/install-console.sh)"
+fi
+
+# 6. Firewall hint
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   say "ufw is active. To allow the dashboard from your LAN and Tailscale:"
   echo "     sudo ufw allow $PORT/tcp"

@@ -40,6 +40,22 @@ Options: the installer uses port 8090, or the next free port up to 8099 if 8090 
 
 If the Terminus Zero arcade lobby is installed, `install.sh` adds **SIGNAL** and the **Terminus Neural Map** to it as neon signs (`sudo NO_ARCADE=1 ./install.sh` skips that). Re-running it just refreshes their port.
 
+## Terminus Console (browser terminals, optional)
+
+Real terminal windows in the browser: a shell on Terminus, and one-click `ssh` to every device on your tailnet (the Cardputer, Proxmox, your iMac…). They show up in the dashboard's **Terminals** tab, or at `http://terminus:7681`.
+
+```bash
+cd ~/terminus-lab && git pull && sudo ./console/install-console.sh
+```
+
+- **Tailnet only.** It listens only on Terminus's Tailscale address, never your home Wi-Fi.
+- **Password protected.** You choose the password at install. It's stored only as a scrypt hash, and wrong guesses lock you out for longer each time.
+- **Runs as you,** like SSHing in from your iMac, so `sudo` works. The Terminus Lab dashboard itself stays look-only: the terminals are a separate service (`terminus-console`) built on [ttyd](https://github.com/tsl0922/ttyd), which listens on a private socket only your user can open.
+- **Sessions survive.** Every window runs in tmux. Close the tab and it keeps running; open the same device again, from any computer, and you're back where you were. Type `exit` to really end one.
+- **Usernames are asked the first time** for each device and remembered. Use *change user* to switch. The first time, it also offers to make an SSH key and copy it to the device, so after that you won't need a password.
+
+New password: `sudo RESET_PASSWORD=1 ./console/install-console.sh` · Remove: `sudo ./console/uninstall-console.sh`
+
 ## Safety
 
 - **Read-only.** The server only answers GET requests. It never runs a command with anything you typed in, and systemd mounts the whole disk read-only for it (`ProtectSystem=strict`).
@@ -68,6 +84,7 @@ public/app.css       both themes
 public/app.js        dashboard, explorer, network map, learn tab
 public/fs3d.js       the 3D folder + process map
 public/knowledge.js  folder explanations, ports, commands, lessons, quiz
+console/             Terminus Console: browser terminals (optional, tailnet only)
 arcade/              neon logos + add_to_arcade.py (puts SIGNAL and the map on the arcade)
 public/signal.*      SIGNAL, the Linux learning game
 public/map.html      the neural map on its own page

@@ -521,7 +521,7 @@
     stage.classList.remove('drag');
     const wasClick = drag.moved < 5; drag.on = false;
     if (!wasClick || !hover) return;
-    if (hover.node && typeof showTab === 'function') { showTab('files'); openDir(hover.node.path); }
+    if (hover.node && typeof showTab === 'function') { const path = hover.node.path; const go = () => { showTab('files'); openDir(path); }; if (isFull()) toggleFull().then(go); else go(); }
     else if (hover.proc) {
       const p = hover.proc;
       focusPid = focusPid === p.pid ? null : p.pid; renderTop();
@@ -549,6 +549,38 @@
   const depthSel = document.getElementById('g3depth');
   depthSel.value = String(store.get('g3depth', 3)); view.depth = +depthSel.value;
   depthSel.addEventListener('change', () => { view.depth = +depthSel.value; store.set('g3depth', view.depth); loadTree(); });
+
+  // ---------------------------------------------------------------- full screen
+  const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const isFull = () => fsEl() === stage || stage.classList.contains('g3max');
+  function setFullLabels() {
+    const on = isFull();
+    document.getElementById('g3fsbtn').textContent = on ? '✕' : '⤢';
+    document.getElementById('g3fsbtn').title = on ? 'Exit full screen (Esc)' : 'Full screen (F)';
+    document.getElementById('g3full').classList.toggle('on', on);
+  }
+  async function toggleFull() {
+    if (isFull()) {
+      if (fsEl()) await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      stage.classList.remove('g3max'); document.body.style.overflow = '';
+    } else {
+      const req = stage.requestFullscreen || stage.webkitRequestFullscreen;
+      try { if (!req) throw 0; await req.call(stage); }
+      catch { stage.classList.add('g3max'); document.body.style.overflow = 'hidden'; }   // fallback: fill the window
+    }
+    setFullLabels(); setTimeout(resize, 50);
+  }
+  document.getElementById('g3full').addEventListener('click', toggleFull);
+  const fsBtn = document.getElementById('g3fsbtn');
+  ['pointerdown', 'pointerup', 'pointermove'].forEach((ev) => fsBtn.addEventListener(ev, (e) => e.stopPropagation()));
+  fsBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleFull(); });
+  ['fullscreenchange', 'webkitfullscreenchange'].forEach((ev) => document.addEventListener(ev, () => { setFullLabels(); setTimeout(resize, 50); }));
+  document.addEventListener('keydown', (e) => {
+    if (e.target.closest('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!document.getElementById('tab-dash').classList.contains('active')) return;
+    if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFull(); }
+    else if (e.key === 'Escape' && stage.classList.contains('g3max')) toggleFull();
+  });
 
   // ---------------------------------------------------------------- start
   readColors(); renderFeed();

@@ -249,3 +249,14 @@ table.ls tr.sel td { background: color-mix(in srgb, var(--accent) 14%, transpare
 .g3feed div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .g3feed .new { color: var(--ok); } .g3feed .gone { color: var(--muted); }
 .g3legend { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--ink2); font-size: 11px; }
+
+/* full screen 3D */
+.g3fsbtn { position: absolute; top: 10px; right: 10px; z-index: 4; width: 34px; height: 34px; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--card) 80%, transparent); border: 1px solid var(--line); color: var(--ink2); border-radius: var(--radius); font-size: 17px; line-height: 1; }
+.g3fsbtn:hover { color: var(--accent); border-color: var(--accent); }
+.g3stage:fullscreen { height: 100vh; width: 100vw; border: 0; border-radius: 0; }
+.g3stage:-webkit-full-screen { height: 100vh; width: 100vw; border: 0; border-radius: 0; }
+.g3stage.g3max { position: fixed; inset: 0; z-index: 100; height: 100vh; height: 100dvh; width: 100vw; border: 0; border-radius: 0; }
+[data-theme="hacker"] .g3stage:fullscreen, [data-theme="hacker"] .g3stage.g3max { background: radial-gradient(ellipse at center, #071a0a 0%, #020402 70%); }
+.g3stage:fullscreen .g3hint, .g3stage.g3max .g3hint { opacity: 0; transition: opacity 1.5s 4s; }
+.g3stage:fullscreen:hover .g3hint, .g3stage.g3max:hover .g3hint { opacity: .8; transition-delay: 0s; }
